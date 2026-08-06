@@ -1,50 +1,96 @@
 # Hanshiru
 
-Hanshiru は、文書画像に矩形、グループ、関連を付けて保存する SvelteKit アプリケーションである。
-作業者は割り当てられた task page を編集し、管理者は文書、利用者、カテゴリ、ロード元、レビュー状態、ユーザー行動ログを管理する。
-`/login` 以外のすべての画面はログインを必要とする。
+[日本語](README.ja.md)
 
-## 起動方法
+Hanshiru is a SvelteKit application for annotating document images with boxes, groups, and relations. Annotators edit assigned task pages, while administrators manage documents, users, categories, import sources, review workflows, and activity logs. Every screen except `/login` requires authentication.
+
+![Hanshiru annotation board](readme-assets/screenshot-1.png)
+
+## Features
+
+- Draw, resize, categorize, group, and relate boxes on document images.
+- Create relations between boxes and groups on different pages.
+- Undo and redo unsaved edits in the current browser page.
+- Save annotations with optimistic concurrency protection.
+- Configure users, categories, relation types, group types, imports, and task workflows.
+- Review signed-in page navigation and server-side changes in the administrator activity log.
+- Request relation and group type suggestions from an OpenAI-compatible VLM endpoint.
+
+### Annotation tools
+
+| Cross-page relations                                                            | Box category selection                                      |
+| ------------------------------------------------------------------------------- | ----------------------------------------------------------- |
+| ![Selecting a target for a cross-page relation](readme-assets/screenshot-2.png) | ![Selecting a box category](readme-assets/screenshot-3.png) |
+
+### Administration
+
+| Users                                                  | Categories                                                 |
+| ------------------------------------------------------ | ---------------------------------------------------------- |
+| ![User administration](readme-assets/screenshot-4.png) | ![Category administration](readme-assets/screenshot-5.png) |
+
+| Graph types                                                  | Tasks                                                  |
+| ------------------------------------------------------------ | ------------------------------------------------------ |
+| ![Graph type administration](readme-assets/screenshot-6.png) | ![Task administration](readme-assets/screenshot-7.png) |
+
+![Activity log administration](readme-assets/screenshot-8.png)
+
+## Demo setup with Docker Compose
+
+The default Compose configuration mounts the included three-page demo dataset read-only. From the repository root:
+
+```sh
+cp .env.example .env
+mkdir -p data/annotation-imports data/docker
+docker compose up -d
+docker compose logs -f app
+```
+
+Wait until the development server is ready, then stop following the logs with `Ctrl+C`. In another terminal, initialize the database:
+
+```sh
+docker compose exec app bun run db:seed:categories
+docker compose exec app bun run admin:create -- --login-id admin --display-name Administrator --password '<choose-a-password>'
+docker compose exec app bun run db:seed:demo
+```
+
+Open <http://127.0.0.1:3000/login> and sign in with the administrator account. The demo seed creates one document with three page images, one task assigned to the available annotator or administrator, and no annotation snapshots.
+
+The Compose setup stores SQLite data under `data/docker`, mounts `demo-data/dataset` at `/datasets`, and mounts `data/annotation-imports` read-only at `/imports/annotations`.
+
+## Local setup with Bun
 
 ```sh
 cp .env.example .env
 bun install
 bun run db:migrate
 bun run db:seed:categories
-bun run admin:create -- --login-id admin --display-name 管理者 --password change-me
+bun run admin:create -- --login-id admin --display-name Administrator --password '<choose-a-password>'
+HANSHIRU_DATASET_ROOT=demo-data/dataset bun run db:seed:demo
 bun run dev
 ```
 
-`DATABASE_URL` は SQLite DB ファイルの保存先である。
-未指定の場合は `./data/hanshiru.sqlite` を使う。
-`bun run db:migrate` は schema のみを更新する。`bun run db:seed:categories` は既定の annotation カテゴリ24件を作成し、既存の同名または同一 ID のカテゴリは上書きしない。
+Open <http://127.0.0.1:5173/login>. Set a suitable `SESSION_SECRET` in `.env` before using the application outside a local demo environment.
 
-公開デモのdocumentとtaskを作る場合は、次を実行する。公開デモの`文書1`には同じ画像を複製した3件のpageが含まれ、PDFやannotation snapshotは含まれない。
+`DATABASE_URL` specifies the SQLite database file and defaults to `./data/hanshiru.sqlite`. `bun run db:migrate` updates only the schema. `bun run db:seed:categories` creates the 24 default annotation categories without overwriting an existing category with the same name or ID.
 
-```sh
-HANSHIRU_DATASET_ROOT=demo-data/dataset bun run db:seed:demo
-```
+After signing in, configure image and metadata locations under `/admin/settings`. Local document images are served through the authenticated `/media/documents/...` endpoint. Create annotation import sources under `/admin/import-sources` and provide a server-side directory path. The `annotation_import_base_url` setting remains visible for compatibility but is not used by the current import process.
 
-画像とmetadataのURLは、ログイン後に`/admin/settings`で設定する。annotation importはserver上のdirectory pathをsource詳細画面で指定する。`annotation_import_base_url`は設定画面に残るが、現行import処理では参照しない。
-VLM type 候補を使う場合は、`/admin/settings` で OpenAI-compatible endpoint を設定し、必要な API key はサーバー環境変数 `VLM_RELATION_API_KEY` に設定する。
-ログイン済みユーザーの主要な保存・管理操作とページ遷移は行動ログへ記録され、管理者が `/admin/activity-logs` でイベントと UTC 日時を絞って確認できる。保存前の annotation 編集操作は記録されない。
+## Importing documents
 
-## データの取り込み
+Document metadata import follows this flow:
 
-文書 metadata は次の流れで取り込む。
+1. Place `metadata/all-documents.json` and each document's `metadata/{documentFolder}/metadata.json` on an HTTP source or in a server-side dataset directory.
+2. Open `/admin/settings`, configure the metadata URL or directory and the image URL settings, and use `/media/documents` as the base URL for local images.
+3. Run the metadata import from the same screen and confirm the resulting documents and pages.
 
-1. `metadata/all-documents.json` と、文書ごとの `metadata/{documentFolder}/metadata.json` をHTTP配信元またはserver上のdataset directoryへ置く。
-2. 管理者で `/admin/settings` を開き、metadataのURL/directoryと画像URL設定を保存する。Local画像のbase URLは`/media/documents`を使う。
-3. 同じ画面から metadata import を実行する。文書とページが作成または更新されるので、文書一覧で確認する。
-
-`metadata/all-documents.json` は取り込む文書の一覧である。
+`metadata/all-documents.json` lists the documents to import:
 
 ```json
 {
   "documents": [
     {
-      "folderName": "文書1",
-      "title": "文書1",
+      "folderName": "Document 1",
+      "title": "Document 1",
       "creator": "",
       "repository": "hanshiru-public-demo",
       "collectionName": "Hanshiru demo",
@@ -55,12 +101,12 @@ VLM type 候補を使う場合は、`/admin/settings` で OpenAI-compatible endp
 }
 ```
 
-文書ごとの `metadata/{documentFolder}/metadata.json` はページ一覧を持つ。`width` と `height` は省略できる。
+Each `metadata/{documentFolder}/metadata.json` contains the page list. `width` and `height` are optional.
 
 ```json
 {
-  "folderName": "文書1",
-  "title": "文書1",
+  "folderName": "Document 1",
+  "title": "Document 1",
   "pages": [
     {
       "fileName": "001-002.jpeg",
@@ -84,14 +130,16 @@ VLM type 候補を使う場合は、`/admin/settings` で OpenAI-compatible endp
 }
 ```
 
-Annotation snapshot は、先に文書 metadata を取り込んでから次の流れで取り込む。
+## Importing annotation snapshots
 
-1. Server 上に `<import-directory>/<documentFolder>/<page-basename>.json` の構成で外部 annotation を置く。
-2. 管理者で `/admin/import-sources` を開き、取り込み元を作成して詳細画面へ進む。
-3. 入力形式（`box_json`、`azure_layout`、`saved_payload`）と server 上の directory path を指定して import する。
-4. Snapshot を preview し、採用する場合は task page へ読み込んで保存する。Import しただけでは task の current annotation state は変わらない。
+Import document metadata first, then:
 
-たとえば、入力形式に `box_json` を選ぶ場合の `<page-basename>.json` は次の形である。`xyxyNormalized` は画像の左上を `(0, 0)`、右下を `(1, 1)` とする座標である。
+1. Place external annotations at `<import-directory>/<documentFolder>/<page-basename>.json` on the server.
+2. Open `/admin/import-sources`, create an import source, and open its detail screen.
+3. Select `box_json`, `azure_layout`, or `saved_payload`, provide the server-side directory path, and run the import.
+4. Preview a snapshot. To adopt it, load it into a task page and save the task page. Importing a snapshot alone does not change the current task annotations.
+
+A `box_json` file has the following shape. `xyxyNormalized` uses `(0, 0)` for the image's top-left corner and `(1, 1)` for its bottom-right corner.
 
 ```json
 {
@@ -103,39 +151,20 @@ Annotation snapshot は、先に文書 metadata を取り込んでから次の�
       "xyxyNormalized": [0.1, 0.15, 0.45, 0.3],
       "categoryIds": ["title"],
       "confidence": 0.98,
-      "text": "第1章"
+      "text": "Chapter 1"
     }
   ]
 }
 ```
 
-対応するページがないJSONは対象外になる。再取り込みでは同じsource、document、pageに対応するsnapshotを更新する。
+JSON files without a matching document page are skipped. Re-importing updates the snapshot for the same source, document, and page.
 
-## Docker Compose
+## VLM type suggestions
 
-`compose.yaml`はhostの`${HANSHIRU_DATASETS_DIR:-./demo-data/dataset}`をcontainerの`/datasets`へread-onlyでmountし、`HANSHIRU_DATASET_ROOT=/datasets`を設定する。画像・metadata・annotation JSONはweb rootへmountしない。Annotation directory import用のJSONは別途`${HANSHIRU_ANNOTATION_IMPORT_DIR:-./data/annotation-imports}`を`/imports/annotations`へread-onlyでmountする。
+In graph mode, Hanshiru can send the current edge or group and nearby cropped images to an OpenAI-compatible VLM endpoint and request relation or group type suggestions. Unsaved graph edits can be included. Suggestions affect saved data only when a user applies them.
 
-公開デモで起動する場合は、書き込み先と空のannotation import元を用意する。Dataset mountの指定は不要である。
+Configure the endpoint under `/admin/settings`:
 
-```sh
-mkdir -p data/annotation-imports data/docker
-docker compose up
-```
-
-初回は別terminalでcategoryとadmin userを作り、公開デモを取り込む。
-
-```sh
-docker compose exec app bun run db:seed:categories
-docker compose exec app bun run admin:create -- --login-id admin --display-name 管理者 --password change-me
-docker compose exec app bun run db:seed:demo
-```
-
-## VLM type 候補
-
-Graph mode では、現在の edge または group と周辺 crop 画像を OpenAI-compatible VLM endpoint に送り、relation type または group type の候補を取得できる。
-未保存の graph 状態も候補取得に使える。候補はその場の補助表示であり、適用した場合だけ通常の type 変更として保存対象になる。
-
-設定は `/admin/settings` の VLM type 候補欄で管理する。
-`vlm_relation_base_url` は `http:` または `https:` の絶対 URL だけを受け付け、userinfo、query string、fragment は保存できない。
-`vlm_relation_model` の既定値は `google/gemma-4-12B-it` である。
-API key は DB に保存せず、固定の `VLM_RELATION_API_KEY` だけから読む。
+- `vlm_relation_base_url` must be an absolute `http:` or `https:` URL without user information, a query string, or a fragment.
+- `vlm_relation_model` defaults to `google/gemma-4-12B-it`.
+- Set the API key in the server environment as `VLM_RELATION_API_KEY`; it is not stored in the database.
