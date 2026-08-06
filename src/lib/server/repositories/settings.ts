@@ -1,10 +1,10 @@
 // アプリ設定、ユーザーの表示言語、画像 URL 構築を扱う repository。
 import { error } from "@sveltejs/kit";
 import type { Database } from "bun:sqlite";
-import { getDatabase } from "$lib/server/db";
-import { protectedDocumentImageBaseUrl } from "$lib/server/dataset-files";
-import { upsertSettingRow } from "$lib/server/repositories/settings-sql";
-import type { CurrentUser, LocaleCode } from "$lib/types/domain";
+import { getDatabase } from "../db";
+import { protectedDocumentImageBaseUrl } from "../dataset-files";
+import { upsertSettingRow } from "./settings-sql";
+import type { CurrentUser, LocaleCode } from "../../types/domain";
 
 const defaultImagePathTemplate = "{documentFolder}/{pageFileName}";
 

@@ -1,9 +1,9 @@
 // 文書と文書ページの参照、メタデータ取り込みを扱う repository。
 import { error } from "@sveltejs/kit";
 import type { Database } from "bun:sqlite";
-import { getDatabase } from "$lib/server/db";
-import { upsertDocumentPageRows, upsertDocumentRow } from "$lib/server/repositories/document-sql";
-import type { CurrentUser, DocumentPageRecord, DocumentRecord } from "$lib/types/domain";
+import { getDatabase } from "../db";
+import { upsertDocumentPageRows, upsertDocumentRow } from "./document-sql";
+import type { CurrentUser, DocumentPageRecord, DocumentRecord } from "../../types/domain";
 
 type DocumentRow = { id: string; folder_name: string; title: string; creator: string; repository: string; collection_name: string; document_type: string; thumbnail_file_name: string; page_count: number };
 type PageRow = { id: string; document_id: string; file_name: string; page_order: number; width: number | null; height: number | null };

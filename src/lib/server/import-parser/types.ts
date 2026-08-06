@@ -1,4 +1,4 @@
-import type { ParserType } from "$lib/types/domain";
+import type { ParserType } from "../../types/domain";
 
 export type ImportParserInput = {
   parserType: ParserType;

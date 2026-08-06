@@ -1,5 +1,5 @@
-import { normalizeBoxesForSave } from "$lib/annotation/geometry";
-import type { AnnotationDocument, AnnotationGraphEdge, AnnotationGraphGroup, AnnotationGraphGroupMember, AnnotationGraphNode } from "$lib/types/domain";
+import { normalizeBoxesForSave } from "../../annotation/geometry";
+import type { AnnotationDocument, AnnotationGraphEdge, AnnotationGraphGroup, AnnotationGraphGroupMember, AnnotationGraphNode } from "../../types/domain";
 import type { ImportParserInput } from "./types";
 import { assertRecord, parseBox, readArray, readNullableNumber, readString } from "./shared";
 

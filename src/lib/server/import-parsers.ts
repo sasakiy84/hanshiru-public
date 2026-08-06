@@ -1,9 +1,9 @@
-import { normalizeBoxesForSave } from "$lib/annotation/geometry";
-import { parseAzureLayoutToAnnotationDocument } from "$lib/server/import-parser/azure-layout";
-import { parseBoxJsonToAnnotationDocument } from "$lib/server/import-parser/box-json";
-import { parseSavedPayloadToAnnotationDocument } from "$lib/server/import-parser/saved-payload";
-import type { ImportParserInput } from "$lib/server/import-parser/types";
-import type { AnnotationDocument, AnnotationImportSnapshotPayload } from "$lib/types/domain";
+import { normalizeBoxesForSave } from "../annotation/geometry";
+import { parseAzureLayoutToAnnotationDocument } from "./import-parser/azure-layout";
+import { parseBoxJsonToAnnotationDocument } from "./import-parser/box-json";
+import { parseSavedPayloadToAnnotationDocument } from "./import-parser/saved-payload";
+import type { ImportParserInput } from "./import-parser/types";
+import type { AnnotationDocument, AnnotationImportSnapshotPayload } from "../types/domain";
 
 export function parseImportedAnnotationDocument(input: ImportParserInput): AnnotationDocument {
   // import source の parser type に応じて payload 変換を振り分け、未対応 type は 400 にする。

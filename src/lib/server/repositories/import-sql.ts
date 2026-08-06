@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import type { ParserType } from "$lib/types/domain";
+import type { ParserType } from "../../types/domain";
 
 export type ImportSourceRowInsert = {
   id: string;

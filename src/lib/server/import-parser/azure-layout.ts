@@ -1,5 +1,5 @@
-import { normalizeBoxesForSave } from "$lib/annotation/geometry";
-import type { AnnotationBox, AnnotationDocument } from "$lib/types/domain";
+import { normalizeBoxesForSave } from "../../annotation/geometry";
+import type { AnnotationBox, AnnotationDocument } from "../../types/domain";
 import type { ImportParserInput } from "./types";
 import { assertRecord, readNullableNumber } from "./shared";
 

@@ -12,7 +12,12 @@ type PublicFileManifest = {
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const manifestPath = join(repositoryRoot, "public-files.json");
 const manifest = parseManifest(JSON.parse(readFileSync(manifestPath, "utf8")) as unknown);
-const requiredDemoImage = "demo-data/dataset/images/文書1/001-002.jpeg";
+const requiredDemoImages = [
+  "demo-data/dataset/images/文書1/001-002.jpeg",
+  "demo-data/dataset/images/文書1/003-004.jpeg",
+  "demo-data/dataset/images/文書1/005-006.jpeg",
+];
+const requiredDemoImageSet = new Set(requiredDemoImages);
 const forbiddenArchiveOrDatabaseExtensions = new Set([".db", ".gz", ".pdf", ".sqlite", ".sqlite3", ".tar", ".zip"]);
 const publicGitDirectory = join(repositoryRoot, ".git-public");
 const secretPattern = "-----BEGIN ([A-Z0-9 ]+ )?PRIVATE KEY-----|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{30,}|sk-[A-Za-z0-9]{20,}";
@@ -36,13 +41,15 @@ export function auditPublicPaths(inputPaths: string[]): string[] {
     if (forbiddenArchiveOrDatabaseExtensions.has(posix.extname(repositoryPath).toLowerCase())) {
       errors.push(`archive, PDF, or database file is forbidden: ${repositoryPath}`);
     }
-    if (repositoryPath.startsWith("demo-data/dataset/images/") && repositoryPath !== requiredDemoImage) {
+    if (repositoryPath.startsWith("demo-data/dataset/images/") && !requiredDemoImageSet.has(repositoryPath)) {
       errors.push(`unexpected public demo image: ${repositoryPath}`);
     }
   }
 
-  if (!paths.includes(requiredDemoImage)) {
-    errors.push(`required public demo image is missing: ${requiredDemoImage}`);
+  for (const requiredDemoImage of requiredDemoImages) {
+    if (!paths.includes(requiredDemoImage)) {
+      errors.push(`required public demo image is missing: ${requiredDemoImage}`);
+    }
   }
   return errors;
 }
@@ -140,6 +147,7 @@ function initializePublicRepository(): void {
     "/plans/",
     "/playwright/",
     "/AGENTS.md",
+    "/README.private.md",
     "/REVIEW.md",
     "/tests/azure-box-json-builder.test.ts",
     "/tests/codex-sdk-iterative-annotate.test.ts",

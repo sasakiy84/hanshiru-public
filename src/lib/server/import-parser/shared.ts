@@ -1,4 +1,4 @@
-import type { AnnotationBox } from "$lib/types/domain";
+import type { AnnotationBox } from "../../types/domain";
 
 export function parseBox(value: unknown): AnnotationBox {
   // import parser 共通の box 読み取りを行い、座標、カテゴリ、信頼度、text を安全な既定値へ寄せる。

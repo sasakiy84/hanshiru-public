@@ -1,6 +1,6 @@
 // task と task page の SQLite 保存形式だけを扱う。認可、検証、transaction は呼び出し側が担う。
 import type { Database } from "bun:sqlite";
-import type { WorkflowStatus } from "$lib/types/domain";
+import type { WorkflowStatus } from "../../types/domain";
 
 export type TaskPageInsert = {
   id: string;

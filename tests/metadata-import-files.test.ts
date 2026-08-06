@@ -14,7 +14,7 @@ afterEach(() => {
 });
 
 describe("local metadata import", () => {
-  it("loads the single-page public demo metadata", async () => {
+  it("loads the three-page public demo metadata", async () => {
     await expect(loadMetadataDocuments(join(process.cwd(), "demo-data", "dataset"))).resolves.toEqual([
       {
         folderName: "文書1",
@@ -28,6 +28,18 @@ describe("local metadata import", () => {
           {
             fileName: "001-002.jpeg",
             pageOrder: 1,
+            width: 2480,
+            height: 1754,
+          },
+          {
+            fileName: "003-004.jpeg",
+            pageOrder: 2,
+            width: 2480,
+            height: 1754,
+          },
+          {
+            fileName: "005-006.jpeg",
+            pageOrder: 3,
             width: 2480,
             height: 1754,
           },

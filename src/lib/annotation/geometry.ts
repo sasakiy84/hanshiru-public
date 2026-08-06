@@ -1,4 +1,4 @@
-import type { AnnotationBox } from "$lib/types/domain";
+import type { AnnotationBox } from "../types/domain";
 
 export type ImageCoordinatePoint = { x: number; y: number };
 export type ImageCoordinateRange = { x1: number; y1: number; x2: number; y2: number };

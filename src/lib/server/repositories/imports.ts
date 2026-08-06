@@ -2,12 +2,12 @@
 import { createHash } from "node:crypto";
 import { error } from "@sveltejs/kit";
 import type { Database } from "bun:sqlite";
-import { getDatabase } from "$lib/server/db";
-import { parseImportedAnnotationDocument, toImportSnapshotPayload } from "$lib/server/import-parsers";
-import { assertRecord, readString } from "$lib/server/import-parser/shared";
-import { insertImportSourceRow } from "$lib/server/repositories/import-sql";
-import { buildImageUrl } from "$lib/server/repositories/settings";
-import type { AnnotationBox, AnnotationDocument, AnnotationImportSnapshot, AnnotationImportSource, CurrentUser, ParserType } from "$lib/types/domain";
+import { getDatabase } from "../db";
+import { parseImportedAnnotationDocument, toImportSnapshotPayload } from "../import-parsers";
+import { assertRecord, readString } from "../import-parser/shared";
+import { insertImportSourceRow } from "./import-sql";
+import { buildImageUrl } from "./settings";
+import type { AnnotationBox, AnnotationDocument, AnnotationImportSnapshot, AnnotationImportSource, CurrentUser, ParserType } from "../../types/domain";
 
 type ImportSourceRow = { id: string; name: string; parser_type: ParserType; description: string; created_at: string; updated_at: string };
 type ImportSnapshotRow = { id: string; import_source_id: string; import_source_name: string; document_page_id: string; source_file_path: string; source_hash: string; payload_json: string; parser_type: ParserType; imported_at: string };

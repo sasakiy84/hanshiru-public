@@ -3,7 +3,9 @@ import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join, parse } from "node:path";
 import { getDatabase } from "../src/lib/server/db";
 import { configuredDatasetRoot, protectedDocumentImageBaseUrl, resolveDatasetRoot } from "../src/lib/server/dataset-files";
-import { importMetadataDocuments, persistImportedAnnotationSnapshot, upsertSetting, type MetadataDocumentInput } from "../src/lib/server/repositories";
+import { importMetadataDocuments, type MetadataDocumentInput } from "../src/lib/server/repositories/documents";
+import { persistImportedAnnotationSnapshot } from "../src/lib/server/repositories/imports";
+import { upsertSetting } from "../src/lib/server/repositories/settings";
 import { insertTaskWithPages } from "../src/lib/server/repositories/task-sql";
 import type { CurrentUser, ParserType } from "../src/lib/types/domain";
 
@@ -125,7 +127,7 @@ function readDemoPages(documentDirectory: string): DemoPage[] {
       const size = readJpegSize(join(documentDirectory, fileName));
       return {
         fileName,
-        pageOrder: readPageOrder(fileName) ?? index + 1,
+        pageOrder: index + 1,
         width: size?.width ?? null,
         height: size?.height ?? null
       };
