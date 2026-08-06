@@ -1,0 +1,13 @@
+{
+  "documents": [
+    {
+      "folderName": "文書1",
+      "title": "文書1",
+      "creator": "",
+      "repository": "hanshiru-public-demo",
+      "collectionName": "Hanshiru demo",
+      "documentType": "demo",
+      "thumbnailFileName": "001-002.jpeg"
+    }
+  ]
+}

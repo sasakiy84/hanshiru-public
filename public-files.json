@@ -1,0 +1,32 @@
+{
+  "directories": [
+    "demo-data",
+    "e2e",
+    "migrations",
+    "scripts",
+    "src",
+    "static",
+    "tests"
+  ],
+  "files": [
+    ".env.example",
+    ".gitignore",
+    ".prettierrc",
+    "LICENSE",
+    "README.md",
+    "bun.lock",
+    "compose.yaml",
+    "package.json",
+    "playwright.config.ts",
+    "public-files.json",
+    "svelte.config.js",
+    "tsconfig.e2e.json",
+    "tsconfig.json",
+    "vite.config.ts"
+  ],
+  "excludedPaths": [
+    "static/datasets",
+    "tests/azure-box-json-builder.test.ts",
+    "tests/codex-sdk-iterative-annotate.test.ts"
+  ]
+}

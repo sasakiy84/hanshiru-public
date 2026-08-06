@@ -1,0 +1,9 @@
+{
+  "extends": "./tsconfig.json",
+  "files": [],
+  "include": ["e2e/**/*.ts"],
+  "exclude": [],
+  "compilerOptions": {
+    "noEmit": true
+  }
+}

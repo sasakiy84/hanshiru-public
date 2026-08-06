@@ -1,0 +1,45 @@
+{
+  "name": "hanshiru",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "bun --bun vite dev",
+    "build": "bun --bun vite build",
+    "preview": "bun --bun vite preview",
+    "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
+    "typecheck:e2e": "svelte-kit sync && tsc --noEmit -p tsconfig.e2e.json",
+    "format:svelte": "prettier --write \"src/**/*.svelte\"",
+    "test": "bun --bun vitest run",
+    "db:migrate": "bun scripts/migrate.ts",
+    "db:migrate:status": "bun scripts/migrate.ts --status",
+    "db:configure": "bun scripts/configure-db.ts",
+    "db:seed:categories": "bun scripts/seed-categories.ts",
+    "db:seed:demo": "bun scripts/seed-demo.ts",
+    "annotations:backfill-categories": "bun scripts/backfill-task-categories-from-saved.ts",
+    "annotations:export": "bun scripts/export-annotations.ts",
+    "admin:create": "bun scripts/create-admin.ts",
+    "e2e": "bun --bun playwright test",
+    "e2e:ui": "bun --bun playwright test --ui-host=0.0.0.0 --ui-port=9324",
+    "e2e:report": "bun --bun playwright show-report --host 127.0.0.1 --port 9323"
+  },
+  "dependencies": {
+    "@sveltejs/kit": "^2.22.0",
+    "@sveltejs/vite-plugin-svelte": "^5.0.0",
+    "canvas": "^3.2.3",
+    "konva": "^9.3.20",
+    "svelte": "^5.34.0",
+    "svelte-adapter-bun": "^0.5.2",
+    "vite": "^6.3.5"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.61.1",
+    "@types/bun": "^1.3.14",
+    "@types/node": "^22.15.30",
+    "prettier": "^3.8.4",
+    "prettier-plugin-svelte": "^4.1.1",
+    "svelte-check": "^4.2.1",
+    "typescript": "^6.0.3",
+    "vitest": "^3.2.2"
+  }
+}
