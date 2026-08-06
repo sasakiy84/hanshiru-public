@@ -2,7 +2,7 @@
 
 [日本語](README.ja.md)
 
-Hanshiru is a SvelteKit application for annotating document images with boxes, groups, and relations. Annotators edit assigned task pages, while administrators manage documents, users, categories, import sources, review workflows, and activity logs. Every screen except `/login` requires authentication.
+Hanshiru is a SvelteKit application for annotating document images with boxes, groups, and relations. Annotators edit assigned task pages, while administrators manage documents, users, categories, import sources, review workflows, and activity logs.
 
 ![Hanshiru annotation board](readme-assets/screenshot-1.png)
 
