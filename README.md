@@ -113,20 +113,21 @@ Annotation snapshot は、先に文書 metadata を取り込んでから次の�
 
 ## Docker Compose
 
-`compose.yaml`はhostの`${HANSHIRU_DATASETS_DIR:-./data/datasets}`をcontainerの`/datasets`へread-onlyでmountし、`HANSHIRU_DATASET_ROOT=/datasets`を設定する。画像・metadata・annotation JSONはweb rootへmountしない。Annotation directory import用のJSONは別途`${HANSHIRU_ANNOTATION_IMPORT_DIR:-./data/annotation-imports}`を`/imports/annotations`へread-onlyでmountする。
+`compose.yaml`はhostの`${HANSHIRU_DATASETS_DIR:-./demo-data/dataset}`をcontainerの`/datasets`へread-onlyでmountし、`HANSHIRU_DATASET_ROOT=/datasets`を設定する。画像・metadata・annotation JSONはweb rootへmountしない。Annotation directory import用のJSONは別途`${HANSHIRU_ANNOTATION_IMPORT_DIR:-./data/annotation-imports}`を`/imports/annotations`へread-onlyでmountする。
 
-公開デモで起動する場合は、書き込み先と空のannotation import元を用意してからdataset mountを切り替える。
+公開デモで起動する場合は、書き込み先と空のannotation import元を用意する。Dataset mountの指定は不要である。
 
 ```sh
 mkdir -p data/annotation-imports data/docker
-HANSHIRU_DATASETS_DIR=./demo-data/dataset docker compose up
+docker compose up
 ```
 
-初回は別terminalでcategoryとadmin userを作る。
+初回は別terminalでcategoryとadmin userを作り、公開デモを取り込む。
 
 ```sh
 docker compose exec app bun run db:seed:categories
 docker compose exec app bun run admin:create -- --login-id admin --display-name 管理者 --password change-me
+docker compose exec app bun run db:seed:demo
 ```
 
 ## VLM type 候補

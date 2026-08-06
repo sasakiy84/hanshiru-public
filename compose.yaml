@@ -1,9 +1,12 @@
-# Prepare the bind-mount sources before starting:
-#   mkdir -p data/datasets data/annotation-imports data/docker
+# The public demo dataset is mounted by default. Prepare the writable sources before starting:
+#   mkdir -p data/annotation-imports data/docker
+# To use a private dataset instead:
+#   mkdir -p data/datasets && HANSHIRU_DATASETS_DIR=./data/datasets docker compose up
 # In the import source screen, use /imports/annotations as the directory path.
 # For a fresh database, initialize categories and an administrator after startup:
 #   docker compose exec app bun run db:seed:categories
 #   docker compose exec app bun run admin:create -- --login-id admin --display-name 管理者 --password '<password>'
+#   docker compose exec app bun run db:seed:demo
 
 services:
   app:
@@ -36,7 +39,7 @@ services:
         source: svelte_kit
         target: /app/.svelte-kit
       - type: bind
-        source: ${HANSHIRU_DATASETS_DIR:-./data/datasets}
+        source: ${HANSHIRU_DATASETS_DIR:-./demo-data/dataset}
         target: /datasets
         read_only: true
       - type: bind
