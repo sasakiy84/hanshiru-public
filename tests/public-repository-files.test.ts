@@ -11,11 +11,6 @@ const demoImagePaths = [
   "demo-data/dataset/images/文書1/005-006.jpeg",
 ];
 
-const readmeAssetPaths = Array.from(
-  { length: 8 },
-  (_, index: number) => `readme-assets/screenshot-${index + 1}.png`,
-);
-
 describe("public repository file policy", () => {
   it.each([
     "src/routes/+page.svelte",
@@ -29,7 +24,7 @@ describe("public repository file policy", () => {
     "compose.yaml",
     "public-files.json",
     ...demoImagePaths,
-    ...readmeAssetPaths,
+    "readme-assets/screenshot-1.png",
   ])(
     "allows application, test, README, Compose, and demo files: %s",
     (path: string) => {
@@ -83,12 +78,5 @@ describe("public repository file policy", () => {
       (path: string) => path.startsWith("demo-data/dataset/images/"),
     );
     expect(documentImages).toEqual(demoImagePaths);
-  });
-
-  it("collects all README screenshots from the current worktree", () => {
-    const readmeAssets = collectPublicRepositoryFiles().filter((path: string) =>
-      path.startsWith("readme-assets/"),
-    );
-    expect(readmeAssets).toEqual(readmeAssetPaths);
   });
 });

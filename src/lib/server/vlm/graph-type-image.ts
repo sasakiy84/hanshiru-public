@@ -2,11 +2,12 @@
 import { createCanvas, loadImage, type CanvasRenderingContext2D } from "canvas";
 import { buildGroupBounds, retrieveGroupMemberBoxIds, type GraphRect } from "$lib/annotation/graph-operations";
 import type { FetchLike } from "$lib/server/vlm/graph-type-provider";
-import { readVlmImageBytes } from "$lib/server/vlm/image-source";
+import { readImageBytes } from "$lib/server/image-source";
 import type { AnnotationBox, AnnotationCategory, AnnotationGraphEdge, AnnotationGraphGroup, AnnotationGraphNode, VlmGraphTypePromptNode, VlmGraphTypePromptTarget } from "$lib/types/domain";
 
 export type VlmGraphTypeImageOptions = {
   imageReference: string;
+  imageRootDirectory?: string;
   target: { kind: "edge"; edge: AnnotationGraphEdge } | { kind: "group"; group: AnnotationGraphGroup };
   boxes: AnnotationBox[];
   groups: AnnotationGraphGroup[];
@@ -33,7 +34,7 @@ const minimumPaddingPx = 32;
 const maximumPaddingPx = 240;
 
 export async function buildVlmGraphTypeImage(input: VlmGraphTypeImageOptions): Promise<VlmGraphTypeImageResult> {
-  const imageBytes = await readVlmImageBytes(input);
+  const imageBytes = await readImageBytes(input);
   if (!imageBytes.ok) return imageBytes;
   let image: Awaited<ReturnType<typeof loadImage>>;
   try {

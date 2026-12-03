@@ -21,7 +21,7 @@ describe("demo seed CLI", () => {
     const environment = {
       ...process.env,
       DATABASE_URL: join(directory, "demo.sqlite"),
-      HANSHIRU_DATASET_ROOT: join(process.cwd(), "demo-data", "dataset"),
+      HANSHIRU_IMAGE_ROOT: join(process.cwd(), "demo-data", "dataset", "images"),
     };
     const migrate = spawnSync("bun", ["scripts/migrate.ts"], {
       cwd: process.cwd(),

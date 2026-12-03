@@ -1,21 +1,85 @@
 <script lang="ts">
   import { resolve } from "$app/paths";
+  import { tick } from "svelte";
   import AdminFormGrid from "$lib/components/AdminFormGrid.svelte";
   import AdminNav from "$lib/components/AdminNav.svelte";
   import { formatTimestampToMinute } from "$lib/date-time";
+  import { searchDocuments } from "$lib/document-search";
+  import type { DocumentRecord } from "$lib/types/domain";
   import type { PageData } from "./$types";
 
   let { data }: { data: PageData } = $props();
   const m = $derived(data.messages);
   let selectedDocumentId = $state("");
+  let documentQuery = $state("");
+  let suggestionsOpen = $state(false);
+  let activeSuggestionIndex = $state(-1);
+  let startPage = $state<number | undefined>(1);
+  let endPage = $state<number | undefined>();
+  let documentInput: HTMLInputElement;
   const selectedDocument = $derived(
-    data.documents.find((document) => document.id === selectedDocumentId) ??
-      data.documents[0],
+    data.documents.find((document) => document.id === selectedDocumentId),
+  );
+  const matchingDocuments = $derived(
+    searchDocuments(data.documents, documentQuery),
+  );
+  const suggestedDocuments = $derived(matchingDocuments.slice(0, 20));
+  const suggestionCount = $derived(
+    m.documentSuggestionCount
+      .replace("{shown}", String(suggestedDocuments.length))
+      .replace("{total}", String(matchingDocuments.length)),
   );
 
-  function updateSelectedDocument(event: Event): void {
-    if (event.currentTarget instanceof HTMLSelectElement)
-      selectedDocumentId = event.currentTarget.value;
+  function updateDocumentQuery(
+    event: Event & { currentTarget: HTMLInputElement },
+  ): void {
+    documentQuery = event.currentTarget.value;
+    selectedDocumentId = "";
+    endPage = undefined;
+    suggestionsOpen = true;
+    activeSuggestionIndex = -1;
+    const list = window.document.getElementById("task-document-options");
+    if (list !== null) list.scrollTop = 0;
+    event.currentTarget.setCustomValidity(
+      documentQuery.trim() === "" ? "" : m.documentSelectionRequired,
+    );
+  }
+
+  function selectDocument(document: DocumentRecord): void {
+    selectedDocumentId = document.id;
+    documentQuery = document.title;
+    startPage = 1;
+    endPage = document.pageCount;
+    documentInput.setCustomValidity("");
+    documentInput.focus();
+    suggestionsOpen = false;
+    activeSuggestionIndex = -1;
+  }
+
+  async function handleDocumentKeydown(event: KeyboardEvent): Promise<void> {
+    if (event.isComposing) return;
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      suggestionsOpen = true;
+      activeSuggestionIndex =
+        event.key === "ArrowDown"
+          ? Math.min(activeSuggestionIndex + 1, suggestedDocuments.length - 1)
+          : activeSuggestionIndex < 0
+            ? suggestedDocuments.length - 1
+            : Math.max(activeSuggestionIndex - 1, 0);
+      await tick();
+      window.document
+        .getElementById(`task-document-option-${activeSuggestionIndex}`)
+        ?.scrollIntoView({ block: "nearest" });
+    } else if (event.key === "Enter" && suggestionsOpen) {
+      event.preventDefault();
+      const document = suggestedDocuments[Math.max(activeSuggestionIndex, 0)];
+      if (document !== undefined) selectDocument(document);
+    } else if (event.key === "Escape" && suggestionsOpen) {
+      event.preventDefault();
+      suggestionsOpen = false;
+      activeSuggestionIndex = -1;
+    }
   }
 </script>
 
@@ -28,18 +92,115 @@
   <section class="panel admin-main">
     <h1>{m.tasks}</h1>
     <p class="page-description">{m.tasksPageDescription}</p>
-    <AdminFormGrid action="?/create" submitLabel={m.create}>
-      <label class="field document-field"
-        ><span class="field-heading"
-          ><span>{m.documents}</span><span class="field-hint"
-            >{selectedDocument?.pageCount ?? 0} {m.pageCountUnit}</span
-          ></span
-        ><select name="documentId" onchange={updateSelectedDocument}
-          >{#each data.documents as document (document.id)}<option
-              value={document.id}>{document.title}</option
-            >{/each}</select
-        ></label
-      >
+    <AdminFormGrid
+      action="?/create"
+      submitLabel={m.create}
+      submitDisabled={selectedDocument === undefined ||
+        selectedDocument.pageCount === 0 ||
+        data.annotators.length === 0}
+    >
+      <div class="field document-field wide">
+        <div class="field-heading">
+          <label for="task-document-search">{m.documents}</label><span
+            class="field-hint"
+            role="status"
+            >{selectedDocument === undefined
+              ? ""
+              : `${selectedDocument.pageCount} ${m.pageCountUnit}`}</span
+          >
+        </div>
+        <div
+          class="document-search"
+          onfocusout={(event) => {
+            if (
+              !(event.relatedTarget instanceof Node) ||
+              !event.currentTarget.contains(event.relatedTarget)
+            )
+              suggestionsOpen = false;
+          }}
+        >
+          <input
+            id="task-document-search"
+            type="search"
+            role="combobox"
+            autocomplete="off"
+            aria-autocomplete="list"
+            aria-expanded={suggestionsOpen}
+            aria-controls="task-document-options"
+            aria-activedescendant={suggestionsOpen &&
+            suggestedDocuments[activeSuggestionIndex] !== undefined
+              ? `task-document-option-${activeSuggestionIndex}`
+              : undefined}
+            aria-describedby={data.documents.length === 0
+              ? "task-document-search-help"
+              : undefined}
+            placeholder={m.documentSearchPlaceholder}
+            value={documentQuery}
+            bind:this={documentInput}
+            required
+            disabled={data.documents.length === 0}
+            oninput={updateDocumentQuery}
+            onfocus={() => {
+              suggestionsOpen = true;
+              activeSuggestionIndex = -1;
+            }}
+            onclick={() => {
+              suggestionsOpen = true;
+            }}
+            onkeydown={handleDocumentKeydown}
+          />
+          <input type="hidden" name="documentId" value={selectedDocumentId} />
+          {#if suggestionsOpen}
+            <div class="document-suggestions">
+              <p class="suggestion-count" role="status">
+                {matchingDocuments.length === 0
+                  ? m.noMatchingDocuments
+                  : suggestionCount}
+              </p>
+              <ul
+                id="task-document-options"
+                role="listbox"
+                aria-label={m.documents}
+              >
+                {#each suggestedDocuments as document, index (document.id)}
+                  <li
+                    id={`task-document-option-${index}`}
+                    role="option"
+                    aria-selected={activeSuggestionIndex === index}
+                    tabindex="-1"
+                    onmousedown={(event) => event.preventDefault()}
+                    onclick={() => selectDocument(document)}
+                    onkeydown={(event) => {
+                      if (event.key === "Enter" || event.key === " ") {
+                        event.preventDefault();
+                        selectDocument(document);
+                      }
+                    }}
+                  >
+                    <span class="suggestion-document">
+                      <strong>{document.title}</strong>
+                      {#if document.folderName !== document.title}<small
+                          >{document.folderName}</small
+                        >{/if}
+                      {#if document.creator !== ""}<small
+                          >{document.creator}</small
+                        >{/if}
+                    </span>
+                    <span class="field-hint"
+                      >{document.pageCount} {m.pageCountUnit}</span
+                    >
+                  </li>
+                {/each}
+              </ul>
+            </div>
+          {/if}
+        </div>
+        {#if data.documents.length === 0}
+          <p id="task-document-search-help" class="field-help">
+            {m.noDocuments}
+          </p>
+        {/if}
+      </div>
       <label class="field"
         ><span>{m.assignee}</span><select name="assigneeUserId"
           >{#each data.annotators as user (user.id)}<option value={user.id}
@@ -48,12 +209,20 @@
         ></label
       >
       <label class="field"
+        ><span>{m.dueAt}</span><input
+          name="dueAt"
+          type="datetime-local"
+        /></label
+      >
+      <label class="field"
         ><span>{m.startPage}</span><input
           name="startPage"
           type="number"
           min="1"
           max={selectedDocument?.pageCount}
-          value="1"
+          bind:value={startPage}
+          disabled={selectedDocument === undefined}
+          required
         /></label
       >
       <label class="field"
@@ -62,13 +231,9 @@
           type="number"
           min="1"
           max={selectedDocument?.pageCount}
-          value="1"
-        /></label
-      >
-      <label class="field"
-        ><span>{m.dueAt}</span><input
-          name="dueAt"
-          type="datetime-local"
+          bind:value={endPage}
+          disabled={selectedDocument === undefined}
+          required
         /></label
       >
       <label class="field wide"
@@ -266,6 +431,63 @@
     color: #64748b;
     font-size: 0.82rem;
     line-height: 1.3;
+  }
+  .document-search {
+    position: relative;
+    min-width: 0;
+  }
+  .document-search > input:not([type="hidden"]) {
+    width: 100%;
+  }
+  .document-suggestions {
+    position: absolute;
+    inset: 100% 0 auto;
+    z-index: 10;
+    margin-top: 4px;
+    overflow: hidden;
+    border: 1px solid #aab4c2;
+    border-radius: 8px;
+    background: #ffffff;
+    box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14);
+  }
+  .suggestion-count {
+    margin: 0;
+    padding: 9px 12px;
+    border-bottom: 1px solid #e2e8f0;
+    color: #64748b;
+    font-size: 0.82rem;
+  }
+  .document-suggestions ul {
+    max-height: 320px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    margin: 0;
+    padding: 4px;
+    list-style: none;
+  }
+  .document-suggestions li {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 8px;
+    border-radius: 4px;
+    cursor: pointer;
+  }
+  .document-suggestions li:hover,
+  .document-suggestions li[aria-selected="true"] {
+    background: #e6f4f2;
+    outline: 1px solid #0f766e;
+    outline-offset: -1px;
+  }
+  .suggestion-document {
+    display: grid;
+    min-width: 0;
+    gap: 3px;
+    overflow-wrap: anywhere;
+  }
+  .suggestion-document small {
+    color: #64748b;
   }
   .task-list {
     display: grid;

@@ -3,6 +3,7 @@ import {
   type DatasetImageFile,
 } from "$lib/server/dataset-files";
 import {
+  retrieveImageRootDirectory,
   retrieveDocumentByFolder,
   retrieveDocumentPageByFolderAndFile,
 } from "$lib/server/repositories";
@@ -28,6 +29,7 @@ export const GET: RequestHandler = async ({ request, locals, params }) => {
   const image = resolveDatasetImageFile(
     params.documentFolder,
     params.pageFileName,
+    retrieveImageRootDirectory(),
   );
   if (image === null) return emptyErrorResponse(404);
 

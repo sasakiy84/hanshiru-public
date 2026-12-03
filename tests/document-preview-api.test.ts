@@ -85,3 +85,36 @@ describe("document preview API", () => {
     expect(body).not.toHaveProperty("taskPages");
   });
 });
+
+describe("file-backed document candidates", () => {
+  it("returns file updates, then a controlled error for invalid or deleted candidates", async () => {
+    const { writeCandidateFixture } = await import("./helpers/candidate-files");
+    const { writeFileSync, unlinkSync } = await import("node:fs");
+    const { parseAnnotationPreviewResponse } = await import("../src/lib/annotation/save-response");
+    const now = new Date().toISOString();
+    const path = writeCandidateFixture({ importSourceId: "source", documentPageId: "p1", rawPayload: { boxes: [{ xyxyNormalized: [0.1, 0.1, 0.8, 0.8], categoryIds: ["unknown"] }] } }, fixture.db);
+    const preview = async (): Promise<Response> => await POST({ request: new Request("http://example.test/documents/doc/1.jpg/preview", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ target: "import-source:source" }) }), locals: { currentUser: user, messages: messagesByLocale.en }, params: { documentFolder: "doc", pageFileName: "1.jpg" } } as Parameters<typeof POST>[0]);
+    const response = await preview();
+    const body: unknown = await response.json();
+    expect(response.status).toBe(200);
+    const parsed = parseAnnotationPreviewResponse(body);
+    expect(parsed?.documentState.boxes[0].categoryIds).toEqual(["unknown"]);
+    expect(parseAnnotationPreviewResponse({ ...parsed, relations: [{ source: "invalid" }] })).toBeNull();
+    writeFileSync(path, "{}");
+    const invalid = await preview();
+    expect(invalid.status).toBe(400);
+    expect(await invalid.json()).toEqual({ error: { code: "invalid_candidate", reason: messagesByLocale.en.invalidImportPayload } });
+    unlinkSync(path);
+    const missing = await preview();
+    expect(missing.status).toBe(404);
+    expect(await missing.json()).toEqual({ error: { code: "candidate_missing", reason: messagesByLocale.en.importSnapshotMissing } });
+  });
+});
+
+describe("canonical preview target validation", () => {
+  it.each([{ target: "import:source" }, { target: "unknown" }, { target: 3 }, { mode: "import", id: "source" }])("rejects an unsupported target %#", async (payload) => {
+    const response = await POST({ request: new Request("http://example.test/documents/doc/1.jpg/preview", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) }), locals: { currentUser: user, messages: messagesByLocale.en }, params: { documentFolder: "doc", pageFileName: "1.jpg" } } as Parameters<typeof POST>[0]);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: { code: "invalid_preview_target", reason: messagesByLocale.en.invalidPayload } });
+  });
+});

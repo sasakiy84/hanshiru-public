@@ -1,21 +1,17 @@
+import { retrieveImageRootDirectory } from "$lib/server/repositories/settings";
 import { isHttpError, json, type RequestHandler } from "@sveltejs/kit";
+import { parseVlmGraphTypeCandidateRequest } from "$lib/annotation/vlm-candidate-request";
 import { normalizeBoxesForSave } from "$lib/annotation/geometry";
 import { normalizeGraphForSave } from "$lib/annotation/graph";
 import { buildVlmCrossPageRelationImage } from "$lib/server/vlm/cross-page-relation-image";
 import { buildVlmGraphTypeImage } from "$lib/server/vlm/graph-type-image";
 import { buildVlmGraphTypePrompt } from "$lib/server/vlm/graph-type-prompt";
 import type { FetchLike } from "$lib/server/vlm/graph-type-provider";
-import { createOpenAiCompatibleVlmGraphTypeProvider, validateVlmRelationBaseUrl } from "$lib/server/vlm/openai-compatible";
-import { AnnotationStateConflictError, buildImageUrl, listCategories, listGroupTypes, listRelationTypes, retrieveCrossPageRelationVlmTarget, retrieveEditableTaskPageForAccess, retrieveSetting } from "$lib/server/repositories";
+import { createOpenAiCompatibleVlmGraphTypeProvider, validateVlmBaseUrl } from "$lib/server/vlm/openai-compatible";
+import { AnnotationStateConflictError, buildImageUrl, listCategories, listGroupTypes, listRelationTypes, retrieveCrossPageRelationVlmTarget, retrieveEditableTaskPageForAccess } from "$lib/server/repositories";
 import type { AnnotationBox, AnnotationGraphEdge, AnnotationGraphGroup, AnnotationGroupType, AnnotationRelationType, CurrentUser, ErrorResponse, VlmGraphTypeCandidateRequest, VlmGraphTypeCandidateResponse, VlmGraphTypeOption } from "$lib/types/domain";
-import type { MessageBundle } from "$lib/i18n/messages";
+import { retrieveVlmSettings } from "$lib/server/vlm/settings";
 
-const defaultModelId = "google/gemma-4-12B-it";
-const defaultVlmTimeoutMs = 30_000;
-const defaultImageFetchTimeoutMs = 10_000;
-const defaultImageMaxBytes = 10 * 1024 * 1024;
-const maximumTimeoutMs = 120_000;
-const maximumImageMaxBytes = 50 * 1024 * 1024;
 const noStoreHeaders = { "cache-control": "no-store" };
 
 export const POST: RequestHandler = async ({ request, locals, params, fetch }) => {
@@ -32,9 +28,13 @@ export const POST: RequestHandler = async ({ request, locals, params, fetch }) =
   } catch {
     return errorJson(400, "invalid_payload", locals.messages.invalidPayload);
   }
-  const validation = validateCandidatePayload(payload, locals.messages);
-  if (validation !== null) return json({ error: validation } satisfies ErrorResponse, { status: 400, headers: noStoreHeaders });
-  const candidateRequest = payload as VlmGraphTypeCandidateRequest;
+  const parsed = parseVlmGraphTypeCandidateRequest(payload);
+  if (!parsed.ok) {
+    const reason = parsed.code === "invalid_payload" ? locals.messages.invalidPayload
+      : parsed.code === "invalid_image_size" ? locals.messages.invalidImageSize : locals.messages.invalidAnnotations;
+    return errorJson(400, parsed.code, reason);
+  }
+  const candidateRequest = parsed.request;
 
   try {
     const typeOptions = retrieveTypeOptions(candidateRequest.target.kind);
@@ -42,14 +42,10 @@ export const POST: RequestHandler = async ({ request, locals, params, fetch }) =
       return errorJson(400, "relation_type_unavailable", locals.messages.vlmRelationTypeUnavailable);
     }
 
-    const vlmBaseUrl = retrieveSetting("vlm_relation_base_url", "").trim();
-    if (vlmBaseUrl === "" || !validateVlmRelationBaseUrl(vlmBaseUrl)) {
+    const { baseUrl: vlmBaseUrl, modelId, timeoutMs, imageFetchTimeoutMs, imageMaxBytes } = retrieveVlmSettings();
+    if (vlmBaseUrl === "" || !validateVlmBaseUrl(vlmBaseUrl)) {
       return errorJson(503, "vlm_unavailable", locals.messages.vlmRelationUnavailable);
     }
-    const modelId = retrieveSetting("vlm_relation_model", defaultModelId).trim() || defaultModelId;
-    const timeoutMs = retrievePositiveIntegerSetting("vlm_relation_timeout_ms", defaultVlmTimeoutMs, maximumTimeoutMs);
-    const imageFetchTimeoutMs = retrievePositiveIntegerSetting("vlm_relation_image_fetch_timeout_ms", defaultImageFetchTimeoutMs, maximumTimeoutMs);
-    const imageMaxBytes = retrievePositiveIntegerSetting("vlm_relation_image_max_bytes", defaultImageMaxBytes, maximumImageMaxBytes);
     const categories = listCategories();
     const image = isCrossPageCandidateRequest(candidateRequest)
       ? await buildCrossPageCandidateImage({
@@ -112,52 +108,6 @@ export const POST: RequestHandler = async ({ request, locals, params, fetch }) =
   }
 };
 
-function validateCandidatePayload(payload: unknown, messages: MessageBundle): { code: string; reason: string } | null {
-  if (typeof payload !== "object" || payload === null) return { code: "invalid_payload", reason: messages.invalidPayload };
-  const request = payload as {
-    target?: unknown;
-    stateVersion?: unknown;
-    imageWidth?: unknown;
-    imageHeight?: unknown;
-    boxes?: unknown;
-    groups?: unknown;
-    edges?: unknown;
-  };
-  if (!isValidTargetPayload(request.target)) return { code: "invalid_annotations", reason: messages.invalidAnnotations };
-  if (request.target.kind === "crossPageRelation") {
-    return Number.isInteger(request.stateVersion)
-      ? null
-      : { code: "invalid_annotations", reason: messages.invalidAnnotations };
-  }
-  if (!Number.isInteger(request.imageWidth) || !Number.isInteger(request.imageHeight)) return { code: "invalid_image_size", reason: messages.invalidImageSize };
-  if (!Array.isArray(request.boxes) || !request.boxes.every(isValidAnnotationBoxPayload)) return { code: "invalid_annotations", reason: messages.invalidAnnotations };
-  if (!Array.isArray(request.groups) || !Array.isArray(request.edges)) return { code: "invalid_annotations", reason: messages.invalidAnnotations };
-  return null;
-}
-
-function isValidTargetPayload(value: unknown): value is VlmGraphTypeCandidateRequest["target"] {
-  if (typeof value !== "object" || value === null) return false;
-  const target = value as Partial<VlmGraphTypeCandidateRequest["target"]>;
-  return (target.kind === "edge" && typeof target.edgeId === "string" && target.edgeId !== "")
-    || (target.kind === "group" && typeof target.groupId === "string" && target.groupId !== "")
-    || (target.kind === "crossPageRelation" && typeof target.relationId === "string" && target.relationId !== "");
-}
-
-function isValidAnnotationBoxPayload(value: unknown): value is AnnotationBox {
-  if (typeof value !== "object" || value === null) return false;
-  const box = value as Partial<AnnotationBox>;
-  return (
-    typeof box.boxId === "string" &&
-    Array.isArray(box.xyxyNormalized) &&
-    box.xyxyNormalized.length === 4 &&
-    box.xyxyNormalized.every((coordinate: number): boolean => Number.isFinite(coordinate) && coordinate >= 0 && coordinate <= 1) &&
-    Array.isArray(box.categoryIds) &&
-    box.categoryIds.every((categoryId: unknown): categoryId is string => typeof categoryId === "string") &&
-    typeof box.confidence === "number" &&
-    (box.text === null || typeof box.text === "string")
-  );
-}
-
 function boxesHaveValidCoordinates(boxes: AnnotationBox[]): boolean {
   return boxes.every((box: AnnotationBox): boolean => {
     if (!Array.isArray(box.xyxyNormalized) || box.xyxyNormalized.length !== 4) return false;
@@ -216,6 +166,7 @@ async function buildLocalCandidateImage(input: {
     return { ok: false as const, code: "invalid_annotations" as const, reason: "Target graph element was not found." };
   }
   return await buildVlmGraphTypeImage({
+    imageRootDirectory: retrieveImageRootDirectory(),
     imageReference: buildImageUrl(taskPage.documentFolder, taskPage.fileName),
     target,
     boxes: normalizedBoxes,
@@ -247,6 +198,7 @@ async function buildCrossPageCandidateImage(input: {
     input.user,
   );
   return await buildVlmCrossPageRelationImage({
+    imageRootDirectory: retrieveImageRootDirectory(),
     relationId: snapshot.relation.relationId,
     source: {
       taskPageId: snapshot.relation.source.taskPageId,
@@ -269,12 +221,6 @@ async function buildCrossPageCandidateImage(input: {
     imageFetchTimeoutMs: input.imageFetchTimeoutMs,
     imageMaxBytes: input.imageMaxBytes,
   });
-}
-
-function retrievePositiveIntegerSetting(key: string, fallback: number, maximum: number): number {
-  const value = Number(retrieveSetting(key, String(fallback)));
-  if (!Number.isInteger(value) || value <= 0 || value > maximum) return fallback;
-  return value;
 }
 
 function toTypeOption(type: AnnotationRelationType | AnnotationGroupType): VlmGraphTypeOption {

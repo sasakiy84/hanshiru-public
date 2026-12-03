@@ -1,6 +1,5 @@
 export type UserRole = "admin" | "annotator";
 export type WorkflowStatus = "pending" | "in_progress" | "submitted" | "reviewed" | "blocked";
-export type ParserType = "azure_layout" | "box_json" | "saved_payload";
 export type LocaleCode = "ja" | "en";
 
 export type CurrentUser = {
@@ -13,6 +12,7 @@ export type CurrentUser = {
 
 export type ActivityEventCode =
   | "annotation.saved"
+  | "annotation.consideration.updated"
   | "task.submitted"
   | "session.login"
   | "session.logout"
@@ -20,8 +20,11 @@ export type ActivityEventCode =
   | "page.navigated"
   | "admin.user.created"
   | "admin.user.updated"
+  | "account.password.regenerated"
+  | "admin.user.password.regenerated"
   | "admin.category.created"
   | "admin.category.updated"
+  | "admin.category_settings.updated"
   | "admin.category_alias.created"
   | "admin.category_alias.updated"
   | "admin.relation_type.created"
@@ -83,6 +86,34 @@ export type DocumentPageRecord = {
   width: number | null;
   height: number | null;
 };
+
+export type MetadataDocumentInput = {
+  folderName: string;
+  title: string;
+  creator: string;
+  repository: string;
+  collectionName: string;
+  documentType: string;
+  thumbnailFileName: string;
+  pages: Array<{ fileName: string; pageOrder: number; width: number | null; height: number | null }>;
+};
+
+export type MetadataDocumentField = "title" | "creator" | "repository" | "collectionName" | "documentType" | "thumbnailFileName" | "pageCount";
+export type MetadataChangeStatus = "added" | "updated" | "unchanged" | "retained";
+export type MetadataChangeCounts = Record<MetadataChangeStatus, number>;
+export type MetadataDocumentChange = {
+  folderName: string;
+  status: MetadataChangeStatus;
+  fields: Array<{ field: MetadataDocumentField; before: string | number | null; after: string | number }>;
+  pages: Array<{ fileName: string; status: Exclude<MetadataChangeStatus, "unchanged">; beforeOrder: number | null; afterOrder: number }>;
+  unchangedPageCount: number;
+};
+export type MetadataImportPreview = {
+  fingerprint: string;
+  counts: { documents: MetadataChangeCounts; pages: MetadataChangeCounts };
+  documents: MetadataDocumentChange[];
+};
+
 
 export type AnnotationCategory = {
   id: string;
@@ -221,7 +252,12 @@ export type AnnotationDocument = {
   edges: AnnotationGraphEdge[];
 };
 
-export type AnnotationImportSnapshotPayload = Omit<AnnotationDocument, "imageUrl">;
+export type AnnotationPreviewResponse = {
+  documentState: AnnotationDocument;
+  selectedTarget: string;
+  selectedTask: { taskId: string; taskPageId: string } | null;
+  relations: AnnotationRelation[];
+};
 
 export type AnnotationTask = {
   id: string;
@@ -249,32 +285,22 @@ export type AnnotationTaskPage = {
 };
 
 export type AnnotationImportSource = {
+  directoryPath: string;
   id: string;
   name: string;
-  parserType: ParserType;
-  description: string;
-  createdAt: string;
-  updatedAt: string;
 };
 
-export type AnnotationImportSnapshot = {
-  id: string;
+export type AnnotationImportCandidate = {
   importSourceId: string;
-  importSourceName: string;
   documentPageId: string;
-  sourceFilePath: string;
-  sourceHash: string;
-  parserType: ParserType;
-  importedAt: string;
   document: AnnotationDocument;
 };
 
 export type AdminPreviewOption =
   | {
-      kind: "import_snapshot";
+      kind: "import_candidate";
       label: string;
       importSourceId: string;
-      importSnapshotId: string;
     }
   | {
       kind: "task_page_state";
@@ -301,6 +327,27 @@ export type AnnotationSaveResponse = {
   savedAt: string | null;
 };
 
+export type BoxConsideration = {
+  boxId: string;
+  memo: string;
+  createdByUserId: string;
+  createdByDisplayName: string;
+  createdAt: string;
+  fingerprint: string;
+};
+
+export type BoxConsiderationSummary = BoxConsideration & {
+  taskId: string;
+  taskPageId: string;
+  documentTitle: string;
+  fileName: string;
+  pageNumber: number;
+  imageUrl: string;
+  imageWidth: number | null;
+  imageHeight: number | null;
+  xyxyNormalized: AnnotationBox["xyxyNormalized"];
+};
+
 export type AnnotationTargetPageResponse = {
   stateVersion: number;
   taskPage: Pick<AnnotationTaskPage, "id" | "fileName" | "taskPageOrder">;
@@ -313,60 +360,6 @@ export type AnnotationTargetPageSummary = {
   imageWidth: number | null;
   imageHeight: number | null;
   boxCount: number;
-};
-
-export type VlmRelationBox = {
-  boxId: string;
-  label: "source" | "target";
-  xyxyInCrop: [number, number, number, number];
-  text: string | null;
-  categoryNames: string[];
-};
-
-export type VlmRelationTypeOption = {
-  id: string;
-  name: string;
-  descriptionMarkdown: string;
-};
-
-export type VlmRelationJudgeInput = {
-  modelId: string;
-  imagePngBase64: string;
-  sourceBox: VlmRelationBox;
-  targetBox: VlmRelationBox;
-  relationTypes: VlmRelationTypeOption[];
-  language: LocaleCode;
-};
-
-export type VlmRelationJudgeResult = {
-  hasRelation: boolean;
-  relationTypeIds: string[];
-  relationTypeName: string | null;
-  confidence: number;
-  reason: string;
-  rawText: string;
-};
-
-export type VlmRelationPromptPreview = {
-  imageDataUrl: string;
-  systemPrompt: string;
-  userPrompt: string;
-  sourceBox: VlmRelationBox;
-  targetBox: VlmRelationBox;
-  relationTypes: VlmRelationTypeOption[];
-};
-
-export type VlmRelationCandidateRequest = {
-  sourceBoxId: string;
-  targetBoxId: string;
-  imageWidth: number;
-  imageHeight: number;
-  boxes: AnnotationBox[];
-};
-
-export type VlmRelationCandidateResponse = {
-  candidate: VlmRelationJudgeResult;
-  promptPreview: VlmRelationPromptPreview;
 };
 
 export type VlmGraphTypeOption = {

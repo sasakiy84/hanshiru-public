@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { messagesByLocale } from "../src/lib/i18n/messages";
-import { persistImportedAnnotationSnapshot } from "../src/lib/server/repositories";
+import { writeCandidateFixture } from "./helpers/candidate-files";
 import { retrieveTaskEditorState, saveTaskPageState } from "../src/lib/server/repositories/task-state";
 import { load } from "../src/routes/annotate/[taskId]/[taskPageId]/+page.server";
 import type { AnnotationRelation, CurrentUser } from "../src/lib/types/domain";
@@ -11,7 +11,7 @@ const admin: CurrentUser = { ...user, role: "admin" };
 let fixture: MigratedTestDatabase;
 
 beforeEach(() => {
-  fixture = createMigratedTestDatabase("hanshiru-page-load-", 6);
+  fixture = createMigratedTestDatabase("hanshiru-page-load-");
   const now = new Date().toISOString();
   fixture.db.query("INSERT INTO users (id, login_id, display_name, role, password_hash, created_at, updated_at) VALUES ('user', 'user', 'User', 'annotator', 'hash', ?, ?)").run(now, now);
   fixture.db.query("INSERT INTO documents (id, folder_name, title, thumbnail_file_name, page_count) VALUES ('doc', 'doc', 'Document', '1.jpg', 2)").run();
@@ -24,11 +24,33 @@ beforeEach(() => {
 afterEach(() => fixture.cleanup());
 
 describe("annotation page load", () => {
+  it("builds editor endpoint URLs under the configured base path", async () => {
+    const prefix = process.env.HANSHIRU_BASE_PATH ?? "";
+    const result = await invokeLoad(new URL(`http://example.test${prefix}/annotate/task/tp1`));
+    expect(result.saveUrl).toBe(`${prefix}/api/tasks/task/pages/tp1/annotations`);
+    expect(result.targetNodesUrlTemplate).toBe(`${prefix}/api/tasks/task/pages/{taskPageId}/annotation-nodes`);
+    expect(result.vlmGraphTypeCandidateUrl).toBe(`${prefix}/api/tasks/task/pages/tp1/vlm/graph-type-candidates`);
+  });
+
   it("loads one consistent current editor state for an unsaved page", async () => {
     const result = await invokeLoad(new URL("http://example.test/annotate/task/tp1"));
-    expect(result).toMatchObject({ stateVersion: 0, scopeFingerprint: expect.stringMatching(/^[0-9a-f]{64}$/), initiallyDirty: false });
+    expect(result).toMatchObject({ documentTitle: "Document", latestSavedTaskPageId: null, stateVersion: 0, scopeFingerprint: expect.stringMatching(/^[0-9a-f]{64}$/), initiallyDirty: false });
     expect(result.documentState.boxes).toEqual([]);
     expect(result.relations).toEqual([]);
+  });
+
+  it("selects the highest numbered saved page regardless of save time", async () => {
+    fixture.db.query("UPDATE annotation_task_pages SET last_saved_at = '2026-01-01T00:00:00.000Z'").run();
+    const tied = await invokeLoad(new URL("http://example.test/annotate/task/tp1"));
+    expect(tied.latestSavedTaskPageId).toBe("tp2");
+
+    fixture.db.query("UPDATE annotation_task_pages SET last_saved_at = '2026-01-02T00:00:00.000Z' WHERE id = 'tp1'").run();
+    const savedEarlierPage = await invokeLoad(new URL("http://example.test/annotate/task/tp1"));
+    expect(savedEarlierPage.latestSavedTaskPageId).toBe("tp2");
+
+    fixture.db.query("UPDATE annotation_task_pages SET last_saved_at = NULL WHERE id = 'tp2'").run();
+    const unsavedLaterPage = await invokeLoad(new URL("http://example.test/annotate/task/tp1"));
+    expect(unsavedLaterPage.latestSavedTaskPageId).toBe("tp1");
   });
 
   it("loads incident cross-page relations with remote endpoint summaries", async () => {
@@ -101,14 +123,14 @@ describe("annotation page load", () => {
     ]);
   });
 
-  it("promotes imported same-page edges into qualified relations and keeps saved baseline empty", async () => {
+  it("loads box_json rectangles as an unsaved draft and keeps the saved baseline empty", async () => {
     const now = new Date().toISOString();
-    fixture.db.query("INSERT INTO annotation_import_sources (id, name, parser_type, created_by_user_id, created_at, updated_at) VALUES ('source', 'Source', 'saved_payload', 'user', ?, ?)").run(now, now);
-    persistImportedAnnotationSnapshot({ importSourceId: "source", documentPageId: "p1", sourceFilePath: "1.json", parserType: "saved_payload", rawPayload: { documentFolder: "doc", pageFileName: "1.jpg", imageWidth: 100, imageHeight: 200, boxes: [{ boxId: "a", xyxyNormalized: [0.1, 0.1, 0.2, 0.2], categoryIds: [], confidence: 1, text: null }, { boxId: "b", xyxyNormalized: [0.3, 0.3, 0.4, 0.4], categoryIds: [], confidence: 1, text: null }], groups: [], edges: [{ edgeId: "edge", relationTypeIds: ["rel"], source: { nodeType: "box", boxId: "a" }, target: { nodeType: "box", boxId: "b" } }] } }, admin, fixture.db);
+    writeCandidateFixture({ importSourceId: "source", documentPageId: "p1", rawPayload: { documentFolder: "doc", pageFileName: "1.jpg", imageWidth: 100, imageHeight: 200, boxes: [{ boxId: "a", xyxyNormalized: [0.1, 0.1, 0.2, 0.2], categoryIds: [], confidence: 1, text: null }, { boxId: "b", xyxyNormalized: [0.3, 0.3, 0.4, 0.4], categoryIds: [], confidence: 1, text: null }] } }, fixture.db);
 
     const result = await invokeLoad(new URL("http://example.test/annotate/task/tp1?importSourceId=source&loadImport=1"));
     expect(result.initiallyDirty).toBe(true);
-    expect(result.relations[0]).toMatchObject({ relationId: "edge", source: { taskPageId: "tp1", nodeId: "a" }, target: { taskPageId: "tp1", nodeId: "b" } });
+    expect(result.documentState.boxes.map((box: { boxId: string }) => box.boxId)).toEqual(["a", "b"]);
+    expect(result.relations).toEqual([]);
     expect(result.savedPageState.boxes).toEqual([]);
   });
 
@@ -118,8 +140,7 @@ describe("annotation page load", () => {
     const local = retrieveTaskEditorState("task", "tp1", user, fixture.db);
     saveTaskPageState("task", "tp1", user, { contractVersion: 2, baseStateVersion: remoteSaved.stateVersion, baseScopeFingerprint: local.scopeFingerprint, boxes: [{ boxId: "keep", xyxyNormalized: [0.1, 0.1, 0.2, 0.2], categoryIds: [], confidence: 1, text: null }, { boxId: "remove", xyxyNormalized: [0.3, 0.3, 0.4, 0.4], categoryIds: [], confidence: 1, text: null }], groups: [], relations: [{ relationId: "kept", relationTypeIds: ["rel"], source: { taskPageId: "tp1", nodeType: "box", nodeId: "keep" }, target: { taskPageId: "tp2", nodeType: "box", nodeId: "remote" } }, { relationId: "removed", relationTypeIds: ["rel"], source: { taskPageId: "tp1", nodeType: "box", nodeId: "remove" }, target: { taskPageId: "tp2", nodeType: "box", nodeId: "remote" } }] }, fixture.db);
     const now = new Date().toISOString();
-    fixture.db.query("INSERT INTO annotation_import_sources (id, name, parser_type, created_by_user_id, created_at, updated_at) VALUES ('source', 'Source', 'saved_payload', 'user', ?, ?)").run(now, now);
-    persistImportedAnnotationSnapshot({ importSourceId: "source", documentPageId: "p1", sourceFilePath: "1.json", parserType: "saved_payload", rawPayload: { boxes: [{ boxId: "keep", xyxyNormalized: [0.1, 0.1, 0.2, 0.2], categoryIds: [], confidence: 1, text: null }], groups: [], edges: [] } }, admin, fixture.db);
+    writeCandidateFixture({ importSourceId: "source", documentPageId: "p1", rawPayload: { boxes: [{ boxId: "keep", xyxyNormalized: [0.1, 0.1, 0.2, 0.2], categoryIds: [], confidence: 1, text: null }] } }, fixture.db);
 
     const result = await invokeLoad(new URL("http://example.test/annotate/task/tp1?importSourceId=source&loadImport=1"));
     expect(result.relations.map((relation: AnnotationRelation) => relation.relationId)).toEqual(["kept"]);

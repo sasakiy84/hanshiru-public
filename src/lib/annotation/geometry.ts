@@ -71,3 +71,22 @@ function normalizeRange(range: ImageCoordinateRange): ImageCoordinateRange {
 function clamp01(value: number): number {
   return Math.min(1, Math.max(0, value));
 }
+
+export function moveSelectedBoxesWithinImage(boxes: AnnotationBox[], selectedBoxIds: string[], delta: ImageCoordinatePoint): AnnotationBox[] {
+  // 各矩形の大きさを保ち、選択対象だけを画像内へ移動する。変化がなければ同じ配列を返す。
+  const selectedIds = new Set(selectedBoxIds);
+  let changed = false;
+  const moved = boxes.map((box): AnnotationBox => {
+    if (!selectedIds.has(box.boxId)) return box;
+    const [x1, y1, x2, y2] = box.xyxyNormalized;
+    const width = Math.max(0, x2 - x1);
+    const height = Math.max(0, y2 - y1);
+    const nextX1 = Math.min(1 - width, Math.max(0, x1 + delta.x));
+    const nextY1 = Math.min(1 - height, Math.max(0, y1 + delta.y));
+    const coordinates: AnnotationBox["xyxyNormalized"] = [nextX1, nextY1, nextX1 + width, nextY1 + height];
+    if (coordinates.every((value, index) => value === box.xyxyNormalized[index])) return box;
+    changed = true;
+    return { ...box, xyxyNormalized: coordinates };
+  });
+  return changed ? moved : boxes;
+}

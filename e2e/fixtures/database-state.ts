@@ -27,6 +27,8 @@ export function clearPlaywrightDatabaseData(
   preservedTables: ReadonlySet<string> = new Set(),
 ): void {
   assertPlaywrightDatabasePath();
+  // 直前の画面操作による書き込みが完了してから、テストデータを初期化する。
+  db.run("PRAGMA busy_timeout = 5000");
   const tables = db
     .query<{ name: string }, []>(
       `SELECT name

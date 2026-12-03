@@ -1,3 +1,4 @@
+import { base, resolve } from "$app/paths";
 import { redirect, type RequestHandler } from "@sveltejs/kit";
 import { localeCookieName } from "$lib/i18n/server";
 import { isLocale } from "$lib/i18n/locales";
@@ -17,7 +18,7 @@ export const POST: RequestHandler = async ({ request, cookies, locals }) => {
     updateUserLocale(locals.currentUser.id, locale);
   }
   cookies.set(localeCookieName, locale, {
-    path: "/",
+    path: base || "/",
     httpOnly: true,
     sameSite: "lax",
     secure: process.env.NODE_ENV === "production",
@@ -34,8 +35,10 @@ function readSafeReturnPath(form: FormData, requestUrl: string): string {
   // locale 変更後の戻り先は同一 site の相対 path だけ許可し、外部 redirect を防ぐ。
   const rawReturnTo = readFormString(form, "returnTo");
   const requestOrigin = new URL(requestUrl).origin;
-  const parsed = new URL(rawReturnTo === "" ? "/" : rawReturnTo, requestOrigin);
-  if (parsed.origin !== requestOrigin) return "/";
+  const fallback = resolve("/");
+  const parsed = new URL(rawReturnTo === "" ? fallback : rawReturnTo, requestOrigin);
+  if (parsed.origin !== requestOrigin
+    || (base !== "" && parsed.pathname !== base && !parsed.pathname.startsWith(`${base}/`))) return fallback;
   parsed.searchParams.delete("lang");
   return `${parsed.pathname}${parsed.search}${parsed.hash}`;
 }

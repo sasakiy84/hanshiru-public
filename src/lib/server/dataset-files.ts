@@ -1,7 +1,8 @@
+import { basePath } from "./base-path.js";
 import { realpathSync, statSync } from "node:fs";
 import { extname, isAbsolute, relative, resolve } from "node:path";
 
-export const defaultDatasetRoot = "data/datasets";
+export const defaultImageRoot = "data/images";
 export const protectedDocumentImageBaseUrl = "/media/documents";
 
 export type DatasetImageFile = {
@@ -18,18 +19,18 @@ const imageContentTypes = new Map<string, DatasetImageFile["contentType"]>([
   [".webp", "image/webp"],
 ]);
 
-export function configuredDatasetRoot(): string {
-  return process.env.HANSHIRU_DATASET_ROOT?.trim() || defaultDatasetRoot;
+export function configuredImageRoot(): string {
+  return process.env.HANSHIRU_IMAGE_ROOT?.trim() || defaultImageRoot;
 }
 
-export function resolveDatasetRoot(): string {
-  return resolve(configuredDatasetRoot());
+export function resolveImageRoot(): string {
+  return resolve(configuredImageRoot());
 }
 
 export function resolveDatasetImageFile(
   documentFolder: string,
   pageFileName: string,
-  datasetRoot: string = resolveDatasetRoot(),
+  imageRootDirectory: string = resolveImageRoot(),
 ): DatasetImageFile | null {
   if (
     !isSafeDatasetPathSegment(documentFolder) ||
@@ -41,7 +42,7 @@ export function resolveDatasetImageFile(
   if (contentType === undefined) return null;
 
   try {
-    const imageRoot = realpathSync(resolve(datasetRoot, "images"));
+    const imageRoot = realpathSync(resolve(imageRootDirectory));
     const filePath = realpathSync(
       resolve(imageRoot, documentFolder, pageFileName),
     );
@@ -69,7 +70,7 @@ export function resolveDatasetImageFile(
 export function parseProtectedDocumentImageReference(
   imageReference: string,
 ): { documentFolder: string; pageFileName: string } | null {
-  const prefix = `${protectedDocumentImageBaseUrl}/`;
+  const prefix = `${basePath}${protectedDocumentImageBaseUrl}/`;
   if (!imageReference.startsWith(prefix)) return null;
   const encodedSegments = imageReference.slice(prefix.length).split("/");
   if (encodedSegments.length !== 2) return null;

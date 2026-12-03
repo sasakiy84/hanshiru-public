@@ -28,6 +28,20 @@
   <title>{m.tasks} - {m.appName}</title>
 </svelte:head>
 
+{#snippet considerationCount(taskId: string, count: number)}
+  {#if count > 0}
+    <a
+      href={resolve(`/considerations?taskId=${encodeURIComponent(taskId)}`)}
+      aria-label={`${m.considerations} ${m.considerationCount.replace("{count}", String(count))}`}
+      >{m.considerationCount.replace("{count}", String(count))}</a
+    >
+  {:else}
+    <span class="count-zero"
+      >{m.considerationCount.replace("{count}", "0")}</span
+    >
+  {/if}
+{/snippet}
+
 <main class="page task-layout">
   <section class="panel task-panel">
     <h1>{m.tasks}</h1>
@@ -37,13 +51,14 @@
         <col class="status-column" />
         <col class="assignee-column" />
         <col class="progress-column" />
+        <col class="consideration-column" />
         <col class="action-column" />
       </colgroup>
       <thead
         ><tr
           ><th>{m.documents}</th><th>{m.status}</th><th>{m.assignee}</th><th
             >{m.progress}</th
-          ><th></th></tr
+          ><th class="consideration-column">{m.considerations}</th><th></th></tr
         ></thead
       >
       <tbody>
@@ -52,8 +67,18 @@
             <td>{task.documentTitle}</td>
             <td>{task.workflowStatus}</td>
             <td>{task.assigneeDisplayName}</td>
-            <td
-              >{task.totalPageCount - task.unsavedTaskPageCount} / {task.totalPageCount}</td
+            <td>
+              {task.totalPageCount - task.unsavedTaskPageCount} / {task.totalPageCount}
+              <span class="consideration-mobile">
+                {m.considerations}
+                {@render considerationCount(task.id, task.considerationCount)}
+              </span>
+            </td>
+            <td class="consideration-column"
+              >{@render considerationCount(
+                task.id,
+                task.considerationCount,
+              )}</td
             >
             <td class="actions">
               <a
@@ -75,7 +100,7 @@
             </td>
           </tr>
         {:else}
-          <tr><td colspan="5">{m.noAssignedTasks}</td></tr>
+          <tr><td colspan="6">{m.noAssignedTasks}</td></tr>
         {/each}
       </tbody>
     </table>
@@ -109,6 +134,15 @@
   .action-column {
     width: 180px;
   }
+  .consideration-column {
+    width: 90px;
+  }
+  .consideration-mobile {
+    display: none;
+  }
+  .count-zero {
+    color: #64748b;
+  }
   .task-table th,
   .task-table td {
     overflow: hidden;
@@ -125,6 +159,19 @@
   .actions form {
     display: inline-flex;
     align-items: center;
+  }
+  @media (max-width: 860px) {
+    .consideration-column {
+      display: none;
+    }
+    .consideration-mobile {
+      display: block;
+      margin-top: 4px;
+      font-size: 0.875rem;
+    }
+    .progress-column {
+      width: 116px;
+    }
   }
   @media (max-width: 720px) {
     .assignee-column {

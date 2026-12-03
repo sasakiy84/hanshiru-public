@@ -1,9 +1,11 @@
 <script lang="ts">
   import { resolve } from "$app/paths";
+  import { rememberRecentDocument } from "$lib/recent-documents";
   import type { PageData } from "./$types";
 
   let { data }: { data: PageData } = $props();
   const m = $derived(data.messages);
+  $effect(() => rememberRecentDocument(data.document.folderName));
 </script>
 
 <svelte:head>
@@ -33,7 +35,6 @@
         <div class="page-meta">
           <strong>{m.page} {page.pageOrder}</strong>
           <span>{page.fileName}</span>
-          <small>{page.width ?? "-"} x {page.height ?? "-"}</small>
         </div>
       </a>
     {/each}
@@ -92,9 +93,6 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    color: #64748b;
-  }
-  .page-meta small {
     color: #64748b;
   }
   @media (max-width: 720px) {

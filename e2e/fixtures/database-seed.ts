@@ -2,6 +2,8 @@
  * Playwright E2E専用のdocumentとcurrent annotation stateを作る。
  * 呼び出し元がDBと認証ユーザーを初期化済みであることを前提とする。
  */
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { basename, extname, join, resolve } from "node:path";
 import type { Database } from "bun:sqlite";
 import { getDatabase } from "../../src/lib/server/db";
 import { protectedDocumentImageBaseUrl } from "../../src/lib/server/dataset-files";
@@ -11,19 +13,17 @@ import {
   upsertDocumentRow,
 } from "../../src/lib/server/repositories/document-sql";
 import { insertGraphTypeRow } from "../../src/lib/server/repositories/graph-type-sql";
-import { insertImportSourceRow } from "../../src/lib/server/repositories/import-sql";
 import { upsertSettingRow } from "../../src/lib/server/repositories/settings-sql";
 import { insertTaskWithPages, type TaskPageInsert } from "../../src/lib/server/repositories/task-sql";
 import { promotePageEdges } from "../../src/lib/annotation/relation-conversion";
 import { retrieveTaskEditorState, saveTaskPageState } from "../../src/lib/server/repositories/task-state";
-import { persistImportedAnnotationSnapshot } from "../../src/lib/server/repositories/imports";
 import type { AnnotationDocument } from "../../src/lib/types/domain";
 import { savedAnnotationsTestData } from "./annotations";
 import { authenticationUserTestData } from "./authentication";
 import { categoryAliasTestData } from "./category-aliases";
 import { documentTestData } from "./document";
 import { groupTypesTestData, relationTypesTestData } from "./graph-types";
-import { importSnapshotsTestData, importSourceTestData } from "./imports";
+import { annotationRoot, candidateRoot, importSnapshotsTestData, importSourceTestData } from "./imports";
 
 const seededAt = "2026-01-01T00:00:00.000Z";
 
@@ -50,7 +50,7 @@ export async function insertPlaywrightTestData(
     // 4ページのdocumentと、同じページを参照するannotator taskを作成する。
     const documentId = crypto.randomUUID();
     const documentPages = insertDocumentAndPages(db, documentId);
-    insertImportFixtures(db, documentPages);
+    insertImportFixtures();
     taskId = crypto.randomUUID();
     taskPages = insertTaskAndPages(
       db,
@@ -83,52 +83,19 @@ function insertCategoryAlias(db: Database): void {
   });
 }
 
-function insertImportFixtures(
-  db: Database,
-  documentPages: SeededDocumentPage[],
-): void {
-  insertImportSourceRow(db, {
-    id: importSourceTestData.id,
-    name: importSourceTestData.name,
-    parserType: importSourceTestData.parserType,
-    description: importSourceTestData.description,
-    createdByUserId: authenticationUserTestData.id,
-    createdAt: seededAt,
-    updatedAt: seededAt,
-  });
-  const importAdmin = {
-    ...authenticationUserTestData,
-    role: "admin" as const,
-  };
+function insertImportFixtures(): void {
+  rmSync(annotationRoot, { recursive: true, force: true });
+  const directory = join(candidateRoot, documentTestData.folderName);
+  mkdirSync(directory, { recursive: true });
   for (const snapshot of importSnapshotsTestData) {
-    const documentPage = documentPages[snapshot.pageIndex];
-    if (documentPage === undefined) {
-      throw new Error("Playwright import fixture page was not found.");
-    }
-    persistImportedAnnotationSnapshot(
-      {
-        importSourceId: importSourceTestData.id,
-        documentPageId: documentPage.id,
-        sourceFilePath: snapshot.sourceFilePath,
-        rawPayload: {
-          annotations: {
-            boxes: snapshot.boxes,
-            groups: snapshot.groups,
-            edges: snapshot.edges,
-          },
-          metadata: {
-            imageWidth: documentTestData.imageWidth,
-            imageHeight: documentTestData.imageHeight,
-          },
-        },
-      },
-      importAdmin,
-      db,
-    );
+    const fileName = documentTestData.pageFileNames[snapshot.pageIndex];
+    const path = join(directory, `${basename(fileName, extname(fileName))}.json`);
+    writeFileSync(path, JSON.stringify({ boxes: snapshot.boxes, imageWidth: documentTestData.imageWidth, imageHeight: documentTestData.imageHeight }));
   }
 }
 
 function insertImageSettings(db: Database): void {
+  upsertSettingRow(db, { key: "annotation_root_directory", value: annotationRoot, updatedByUserId: authenticationUserTestData.id, updatedAt: seededAt });
   upsertSettingRow(db, {
     key: "image_base_url",
     value: protectedDocumentImageBaseUrl,

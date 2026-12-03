@@ -22,8 +22,8 @@
 
   let naturalSize = $state.raw<{ width: number; height: number } | null>(null);
   let imageFailed = $state(false);
-  const resolvedImageWidth = $derived(positiveDimension(imageWidth) ?? naturalSize?.width ?? null);
-  const resolvedImageHeight = $derived(positiveDimension(imageHeight) ?? naturalSize?.height ?? null);
+  const resolvedImageWidth = $derived(naturalSize?.width ?? positiveDimension(imageWidth));
+  const resolvedImageHeight = $derived(naturalSize?.height ?? positiveDimension(imageHeight));
   const layout = $derived.by(() => {
     if (resolvedImageWidth === null || resolvedImageHeight === null) return null;
     return buildCropPreviewLayout({

@@ -9,7 +9,7 @@ const user: CurrentUser = { id: "user", loginId: "user", displayName: "User", ro
 let fixture: MigratedTestDatabase;
 
 beforeEach(() => {
-  fixture = createMigratedTestDatabase("hanshiru-target-api-", 6);
+  fixture = createMigratedTestDatabase("hanshiru-target-api-");
   const now = new Date().toISOString();
   fixture.db.query("INSERT INTO users (id, login_id, display_name, role, password_hash, created_at, updated_at) VALUES ('user', 'user', 'User', 'annotator', 'hash', ?, ?)").run(now, now);
   fixture.db.query("INSERT INTO documents (id, folder_name, title, thumbnail_file_name, page_count) VALUES ('doc', 'doc', 'Document', '1.jpg', 2)").run();

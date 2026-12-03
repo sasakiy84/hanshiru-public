@@ -11,9 +11,9 @@ import {
   type GraphRect,
 } from "$lib/annotation/graph-operations";
 import {
-  readVlmImageBytes,
-  type VlmImageFetch,
-} from "$lib/server/vlm/image-source";
+  readImageBytes,
+  type ImageFetch,
+} from "$lib/server/image-source";
 import type {
   AnnotationBox,
   AnnotationCategory,
@@ -38,7 +38,8 @@ export type VlmCrossPageRelationImageOptions = {
   source: VlmCrossPageRelationImageEndpoint;
   target: VlmCrossPageRelationImageEndpoint;
   categories: AnnotationCategory[];
-  fetch: VlmImageFetch;
+  fetch: ImageFetch;
+  imageRootDirectory?: string;
   imageFetchTimeoutMs: number;
   imageMaxBytes: number;
 };
@@ -100,6 +101,7 @@ export async function buildVlmCrossPageRelationImage(
     color: "#dc2626",
     categories: input.categories,
     fetch: input.fetch,
+    imageRootDirectory: input.imageRootDirectory,
     imageFetchTimeoutMs: input.imageFetchTimeoutMs,
     imageMaxBytes: input.imageMaxBytes,
     decodedPixelBudget: maximumDecodedPixels,
@@ -120,6 +122,7 @@ export async function buildVlmCrossPageRelationImage(
     color: "#2563eb",
     categories: input.categories,
     fetch: input.fetch,
+    imageRootDirectory: input.imageRootDirectory,
     imageFetchTimeoutMs: input.imageFetchTimeoutMs,
     imageMaxBytes: remainingBytes,
     decodedPixelBudget: maximumDecodedPixels - source.crop.decodedPixels,
@@ -210,7 +213,8 @@ async function buildEndpointCrop(input: {
   endpointLabel: "source" | "target";
   color: string;
   categories: AnnotationCategory[];
-  fetch: VlmImageFetch;
+  fetch: ImageFetch;
+  imageRootDirectory?: string;
   imageFetchTimeoutMs: number;
   imageMaxBytes: number;
   decodedPixelBudget: number;
@@ -222,9 +226,10 @@ async function buildEndpointCrop(input: {
       reason: string;
     }
 > {
-  const imageBytes = await readVlmImageBytes({
+  const imageBytes = await readImageBytes({
     imageReference: input.endpoint.imageReference,
     fetch: input.fetch,
+    imageRootDirectory: input.imageRootDirectory,
     imageFetchTimeoutMs: input.imageFetchTimeoutMs,
     imageMaxBytes: input.imageMaxBytes,
   });

@@ -1,10 +1,15 @@
 <script lang="ts">
   import { resolve } from "$app/paths";
+  import { rememberRecentDocument } from "$lib/recent-documents";
   import { formatTimestampToMinute } from "$lib/date-time";
   import type { PageData } from "./$types";
 
   let { data }: { data: PageData } = $props();
   const m = $derived(data.messages);
+  $effect(() => {
+    const folder = data.taskPages[0]?.documentFolder;
+    if (folder !== undefined) rememberRecentDocument(folder);
+  });
 </script>
 
 <svelte:head>
@@ -36,7 +41,21 @@
         </div>
       </dl>
     </div>
-    <a class="button" href={resolve("/tasks")}>{m.tasks}</a>
+    <div class="task-actions">
+      <button type="button" popovertarget="task-json-options">JSON</button>
+      <div class="json-options" id="task-json-options" popover>
+        <a
+          href={resolve("/api/tasks/[taskId]/annotations", { taskId: data.task.id })}
+          target="_blank"
+          rel="noopener"
+        >{m.viewInBrowser}</a>
+        <a
+          href={resolve("/api/tasks/[taskId]/annotations?download=1", { taskId: data.task.id })}
+          data-sveltekit-reload
+        >{m.download}</a>
+      </div>
+      <a class="button" href={resolve("/tasks")}>{m.tasks}</a>
+    </div>
   </section>
 
   <section class="panel page-panel">
@@ -80,6 +99,40 @@
     align-items: start;
     justify-content: space-between;
     gap: 16px;
+  }
+  .task-actions {
+    display: flex;
+    justify-self: end;
+    gap: 8px;
+  }
+  .json-options {
+    max-width: calc(100vw - 32px);
+    padding: 4px;
+    border: 1px solid #d8dee8;
+    border-radius: 8px;
+    background: #ffffff;
+    box-shadow: 0 6px 20px rgb(15 23 42 / 12%);
+    color: #17202a;
+  }
+  .json-options:popover-open {
+    display: grid;
+  }
+  @supports (position-area: bottom span-left) {
+    .json-options {
+      position-area: bottom span-left;
+      justify-self: end;
+      margin: 4px 0 0;
+    }
+  }
+  .json-options a {
+    border-radius: 4px;
+    padding: 8px 12px;
+    color: inherit;
+    text-decoration: none;
+  }
+  .json-options a:hover,
+  .json-options a:focus-visible {
+    background: #eef8f7;
   }
   h1,
   h2,

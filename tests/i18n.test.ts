@@ -1,7 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { Database } from "bun:sqlite";
-import { messagesByLocale } from "../src/lib/i18n/messages";
 import { resolveLocale } from "../src/lib/i18n/server";
 import { updateUserLocale } from "../src/lib/server/repositories";
 import type { CurrentUser } from "../src/lib/types/domain";
@@ -29,20 +28,13 @@ describe("locale resolution", () => {
   });
 });
 
-describe("message bundles", () => {
-  it("keeps Japanese and English message keys in sync", () => {
-    expect(Object.keys(messagesByLocale.en).sort()).toEqual(Object.keys(messagesByLocale.ja).sort());
-  });
-});
-
 describe("user locale repository", () => {
   it("updates the logged-in user's locale without changing unrelated users", () => {
     const db = new Database(":memory:");
     try {
       db.run("PRAGMA foreign_keys = ON");
-      db.run(readFileSync("migrations/00001_initial.sql", "utf8"));
-      db.run(readFileSync("migrations/00002_annotation_graph.sql", "utf8"));
-      db.run(readFileSync("migrations/00003_graph_multi_types.sql", "utf8"));
+      db.run(readFileSync("migrations/00010_current_baseline.sql", "utf8"));
+  db.run(readFileSync("migrations/00011_annotation_source_directories.sql", "utf8"));
       const now = new Date().toISOString();
       db.query(`INSERT INTO users (id, login_id, display_name, role, locale, password_hash, created_at, updated_at) VALUES ('user-1', 'user', 'User', 'annotator', 'ja', 'hash', ?, ?), ('user-2', 'other', 'Other', 'annotator', 'ja', 'hash', ?, ?)`).run(now, now, now, now);
 

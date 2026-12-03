@@ -1,3 +1,4 @@
+import { resolve as resolvePath } from "$app/paths";
 import { error, json, redirect, type Handle } from "@sveltejs/kit";
 import { retrieveCurrentUserFromCookie } from "$lib/server/auth";
 import type { MessageBundle } from "$lib/i18n/messages";
@@ -61,7 +62,7 @@ export function enforceRouteAuthentication(routeId: string | null, currentUser: 
   if (routeId.startsWith("/api/") || routeId === "/documents/[documentFolder]/[pageFileName]/preview") {
     return json({ error: { code: "unauthenticated", reason: messages.signInRequired } } satisfies ErrorResponse, { status: 401 });
   }
-  throw redirect(303, "/login");
+  throw redirect(303, resolvePath("/login"));
 }
 
 export function assertSameOriginMutation(request: Request): void {

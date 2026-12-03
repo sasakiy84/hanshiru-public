@@ -8,7 +8,7 @@ const user: CurrentUser = { id: "user", loginId: "user", displayName: "User", ro
 let fixture: MigratedTestDatabase;
 
 beforeEach(() => {
-  fixture = createMigratedTestDatabase("hanshiru-activity-navigation-", 6);
+  fixture = createMigratedTestDatabase("hanshiru-activity-navigation-");
   const now = new Date().toISOString();
   fixture.db.query("INSERT INTO users (id, login_id, display_name, role, locale, password_hash, created_at, updated_at) VALUES (?, ?, ?, 'annotator', 'ja', 'hash', ?, ?)").run(user.id, user.loginId, user.displayName, now, now);
 });

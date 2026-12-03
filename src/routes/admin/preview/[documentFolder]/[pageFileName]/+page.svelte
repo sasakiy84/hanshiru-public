@@ -1,11 +1,16 @@
 <script lang="ts">
   import { resolve } from "$app/paths";
+  import { onMount } from "svelte";
   import AnnotationCanvas from "$lib/components/AnnotationCanvas.svelte";
   import { formatTimestampToMinute } from "$lib/date-time";
   import type { PageData, ActionData } from "./$types";
 
   let { data, form }: { data: PageData; form: ActionData } = $props();
   const m = $derived(data.messages);
+  let pickerReady = $state(false);
+  onMount(() => {
+    pickerReady = true;
+  });
   const canReturnToEdit = $derived(
     data.selectedTaskPage?.workflowStatus === "submitted" ||
       data.selectedTaskPage?.workflowStatus === "reviewed",
@@ -26,27 +31,35 @@
       <h1>{m.preview}</h1>
       <p class="page-description">{m.previewPageDescription}</p>
     </div>
-    <form method="get" class="picker">
-      <label class="field">
-        <span>{m.previewPayload}</span>
-        <select name="target">
-          <option value="">{m.previewImageOnly}</option>
-          {#each data.options as option (option.kind === "import_snapshot" ? option.importSnapshotId : option.taskPageId)}
-            <option
-              value={option.kind === "import_snapshot"
-                ? `import:${option.importSnapshotId}`
-                : `task-page:${option.taskPageId}`}
-              selected={data.selectedTarget ===
-                (option.kind === "import_snapshot"
-                  ? `import:${option.importSnapshotId}`
-                  : `task-page:${option.taskPageId}`)}>{option.label}</option
-            >
-          {/each}
-        </select>
-      </label>
-      <button type="submit">{m.open}</button>
-    </form>
+    {#if data.options.length > 0}
+      <form method="get" class="picker">
+        <label class="field">
+          <span>{m.previewPayload}</span>
+          <select
+            name="target"
+            disabled={!pickerReady}
+            onchange={(event) => event.currentTarget.form?.requestSubmit()}
+          >
+            <option value="">{m.previewImageOnly}</option>
+            {#each data.options as option (option.kind === "import_candidate" ? option.importSourceId : option.taskPageId)}
+              <option
+                value={option.kind === "import_candidate"
+                  ? `import-source:${option.importSourceId}`
+                  : `task-page:${option.taskPageId}`}
+                selected={data.selectedTarget ===
+                  (option.kind === "import_candidate"
+                    ? `import-source:${option.importSourceId}`
+                    : `task-page:${option.taskPageId}`)}>{option.label}</option
+              >
+            {/each}
+          </select>
+        </label>
+      </form>
+    {/if}
   </header>
+  {#if data.candidateMessage !== null}<p role="status">
+      {data.candidateMessage}
+    </p>{/if}
   {#key data.selectedTarget}
     <AnnotationCanvas
       taskId={data.selectedTaskPage?.taskId}
@@ -125,7 +138,9 @@
       {#each data.comments as comment (comment.id)}
         <li>
           <strong>{comment.authorDisplayName}</strong>
-          <time datetime={comment.createdAt}>{formatTimestampToMinute(comment.createdAt)}</time>
+          <time datetime={comment.createdAt}
+            >{formatTimestampToMinute(comment.createdAt)}</time
+          >
           <p>{comment.body}</p>
         </li>
       {/each}

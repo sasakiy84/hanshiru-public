@@ -1,4 +1,5 @@
 import { error } from "@sveltejs/kit";
+import type { ImageDimensions } from "../document-image-dimensions";
 import type { Database } from "bun:sqlite";
 import { normalizeBoxesForSave } from "$lib/annotation/geometry";
 import { normalizeGraphForSave } from "$lib/annotation/graph";
@@ -175,12 +176,16 @@ export function retrieveCrossPageRelationVlmTarget(
   }
 }
 
-export function saveTaskPageState(taskId: string, taskPageId: string, user: CurrentUser, request: AnnotationSaveRequest, db: Database = getDatabase()): AnnotationSaveResponse {
+export function saveTaskPageState(taskId: string, taskPageId: string, user: CurrentUser, request: AnnotationSaveRequest, db: Database = getDatabase(), imageDimensions?: ImageDimensions): AnnotationSaveResponse {
   db.run("BEGIN IMMEDIATE");
   try {
     const task = assertTaskAccess(taskId, user, db);
     if (task.workflow_status !== "pending" && task.workflow_status !== "in_progress") throw error(403, { message: "Task is not editable." });
     const taskPage = assertTaskPage(taskId, taskPageId, db);
+    if (imageDimensions !== undefined) {
+      if (!Number.isSafeInteger(imageDimensions.width) || imageDimensions.width <= 0 || !Number.isSafeInteger(imageDimensions.height) || imageDimensions.height <= 0) throw error(400, { message: "Invalid image dimensions." });
+      db.query("UPDATE document_pages SET width = ?, height = ? WHERE id = ?").run(imageDimensions.width, imageDimensions.height, taskPage.document_page_id);
+    }
     assertRelationsIncident(request.relations, taskPageId);
 
     const currentPage = retrieveCurrentTaskPageState(taskPageId, db);
@@ -209,8 +214,14 @@ export function saveTaskPageState(taskId: string, taskPageId: string, user: Curr
     const relations = normalizeAndValidateRelations(taskId, taskPageId, boxes, graph.groups, request.relations, db);
 
     deleteIncidentRelations(taskId, taskPageId, db);
+    // 矩形を再登録する保存方式でも、同じIDの検討情報は最新の内容を保持する。
+    const considerations = db.query<{ node_id: string; consideration_memo: string; consideration_created_by_user_id: string; consideration_created_at: string }, [string]>(
+      "SELECT node_id, consideration_memo, consideration_created_by_user_id, consideration_created_at FROM annotation_nodes WHERE annotation_task_page_id = ? AND node_type = 'box' AND consideration_memo IS NOT NULL",
+    ).all(taskPageId);
     db.query("DELETE FROM annotation_nodes WHERE annotation_task_page_id = ?").run(taskPageId);
     insertCurrentPage(taskPageId, boxes, graph.groups, db);
+    const restoreConsideration = db.query("UPDATE annotation_nodes SET consideration_memo = ?, consideration_created_by_user_id = ?, consideration_created_at = ? WHERE annotation_task_page_id = ? AND node_type = 'box' AND node_id = ?");
+    for (const record of considerations) restoreConsideration.run(record.consideration_memo, record.consideration_created_by_user_id, record.consideration_created_at, taskPageId, record.node_id);
     insertRelations(taskId, relations, db);
 
     const now = new Date().toISOString();
@@ -328,9 +339,13 @@ function assertRelationsIncident(relations: AnnotationRelation[], taskPageId: st
   }
 }
 
+export class UnknownAnnotationCategoriesError extends Error {
+  constructor() { super("Category was not found."); }
+}
+
 function assertKnownBoxCategories(boxes: AnnotationBox[], db: Database): void {
   const known = new Set(retrieveIds("annotation_categories", db));
-  if (boxes.some((box) => box.categoryIds.some((id) => !known.has(id)))) throw error(400, { message: "Category was not found." });
+  if (boxes.some((box) => box.categoryIds.some((id) => !known.has(id)))) throw new UnknownAnnotationCategoriesError();
 }
 
 function insertCurrentPage(taskPageId: string, boxes: AnnotationBox[], groups: AnnotationGraphGroup[], db: Database): void {

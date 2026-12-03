@@ -30,7 +30,7 @@ let previousApiKey: string | undefined;
 beforeEach(() => {
   previousApiKey = process.env.VLM_RELATION_API_KEY;
   process.env.VLM_RELATION_API_KEY = "test-secret-key";
-  database = createMigratedTestDatabase("hanshiru-vlm-graph-api-", 6);
+  database = createMigratedTestDatabase("hanshiru-vlm-graph-api-");
   dataset = createPrivateDatasetFixture("hanshiru-vlm-graph-api-images-");
   seedTask();
   writeTestPng(dataset.imagePath("doc", "001.png"));
@@ -284,3 +284,28 @@ async function postCandidate(body: unknown, fetchMock: FetchLike): Promise<Respo
     params: { taskId: "task-1", taskPageId: "task-page-1" },
   } as Parameters<typeof POST>[0]) as Response;
 }
+
+it.each([
+  { groups: [null] }, { edges: [null] }, { groups: [{ ...groups[0], members: [null] }] },
+  { groups: [{ ...groups[0], groupTypeIds: null }] }, { edges: [{ ...edges[0], source: null }] },
+  { edges: [{ ...edges[0], relationTypeIds: 7 }] }, { boxes: [{ ...boxes[0], confidence: null }] },
+  { boxes: [{ ...boxes[0], xyxyNormalized: [0, 0, 2, 1] }] },
+])("rejects malformed graph fields before contacting the provider: %j", async (invalid) => {
+  let calls = 0;
+  const response = await postCandidate({ ...buildRequestBody({ kind: "edge", edgeId: "edge-1" }), ...invalid }, async () => { calls += 1; return Response.json({}); });
+  expect(response.status).toBe(400);
+  expect(await response.json()).toMatchObject({ error: { code: "invalid_annotations", reason: messagesByLocale.ja.invalidAnnotations } });
+  expect(calls).toBe(0);
+});
+
+it.each([0, -1, 1.5])("rejects invalid image dimensions: %s", async (size) => {
+  const response = await postCandidate({ ...buildRequestBody({ kind: "edge", edgeId: "edge-1" }), imageWidth: size }, async () => { throw new Error("Provider must not be called"); });
+  expect(response.status).toBe(400);
+  expect(await response.json()).toMatchObject({ error: { code: "invalid_image_size" } });
+});
+
+it("rejects a negative cross-page state version", async () => {
+  const response = await postCandidate({ target: { kind: "crossPageRelation", relationId: "relation" }, stateVersion: -1 }, async () => { throw new Error("Provider must not be called"); });
+  expect(response.status).toBe(400);
+  expect(await response.json()).toMatchObject({ error: { code: "invalid_annotations" } });
+});

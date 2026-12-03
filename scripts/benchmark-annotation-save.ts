@@ -1,4 +1,5 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createCanvas } from "canvas";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Database } from "bun:sqlite";
@@ -7,7 +8,6 @@ import { resetDatabaseForTest } from "../src/lib/server/db";
 import { retrieveTaskEditorState, saveTaskPageState } from "../src/lib/server/repositories/task-state";
 import type { AnnotationBox, AnnotationRelation, CurrentUser } from "../src/lib/types/domain";
 import { POST } from "../src/routes/api/tasks/[taskId]/pages/[taskPageId]/annotations/+server";
-import { validateMutableTaskGraphMigration } from "./validate-mutable-task-graph-migration";
 
 type Options = { boxes: number; groups: number; relations: number; warmup: number; iterations: number };
 const options = parseOptions(process.argv.slice(2));
@@ -54,7 +54,7 @@ try {
     const payload = request(head.stateVersion, head.scopeFingerprint, tweakFirstBox(localBoxes, index + options.warmup + options.iterations), groups, relations);
     const previousVersion = head.stateVersion;
     const startedAt = performance.now();
-    const response = await POST({ request: new Request("http://benchmark.test/api/tasks/task/pages/local-page/annotations", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) }), locals: { currentUser: user, locale: "ja", messages: messagesByLocale.ja }, params: { taskId: "task", taskPageId: "local-page" } } as Parameters<typeof POST>[0]) as Response;
+    const response = await POST({ request: new Request("http://benchmark.test/api/tasks/task/pages/local-page/annotations", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) }), locals: { currentUser: user, locale: "ja", messages: messagesByLocale.ja }, fetch: globalThis.fetch, params: { taskId: "task", taskPageId: "local-page" } } as Parameters<typeof POST>[0]) as Response;
     const elapsed = performance.now() - startedAt;
     if (!response.ok) fail(`route returned ${response.status}: ${await response.text()}`);
     const body = await response.json() as { unchanged: boolean; stateVersion: number; scopeFingerprint: string };
@@ -81,21 +81,21 @@ try {
 }
 
 function migrate(db: Database): void {
-  db.run(readFileSync("migrations/00001_initial.sql", "utf8"));
-  db.run(readFileSync("migrations/00002_annotation_graph.sql", "utf8"));
-  db.run(readFileSync("migrations/00003_graph_multi_types.sql", "utf8"));
-  validateMutableTaskGraphMigration(db);
-  db.run(readFileSync("migrations/00004_mutable_task_graph.sql", "utf8"));
-  db.run(readFileSync("migrations/00005_sequential_task_page_order.sql", "utf8"));
-  db.run(readFileSync("migrations/00006_user_activity_logs.sql", "utf8"));
-  const now = new Date().toISOString();
-  db.query("INSERT INTO schema_migrations (version, name, checksum, applied_at) VALUES (1, 'initial', 'benchmark', ?), (2, 'annotation_graph', 'benchmark', ?), (3, 'graph_multi_types', 'benchmark', ?), (4, 'mutable_task_graph', 'benchmark', ?), (5, 'sequential_task_page_order', 'benchmark', ?), (6, 'user_activity_logs', 'benchmark', ?)").run(now, now, now, now, now, now);
+  db.run(readFileSync("migrations/00010_current_baseline.sql", "utf8"));
+  db.run(readFileSync("migrations/00011_annotation_source_directories.sql", "utf8"));
+  db.query("INSERT INTO schema_migrations (version, name, checksum, applied_at) VALUES (10, 'current_baseline', 'benchmark', ?)").run(new Date().toISOString());
+  db.query("INSERT INTO schema_migrations (version, name, checksum, applied_at) VALUES (11, 'annotation_source_directories', 'benchmark', ?)").run(new Date().toISOString());
 }
 
 function seed(db: Database): CurrentUser {
   const user: CurrentUser = { id: "user", loginId: "user", displayName: "User", role: "annotator", locale: "ja" };
   const now = new Date().toISOString();
   db.query("INSERT INTO users (id, login_id, display_name, role, password_hash, created_at, updated_at) VALUES ('user', 'user', 'User', 'annotator', 'hash', ?, ?)").run(now, now);
+  const imageRoot = join(directory, "images");
+  mkdirSync(join(imageRoot, "document"), { recursive: true });
+  const jpeg = createCanvas(1200, 1600).toBuffer("image/jpeg");
+  for (const fileName of ["1.jpg", "2.jpg", "3.jpg"]) writeFileSync(join(imageRoot, "document", fileName), jpeg);
+  db.query("INSERT INTO app_settings(key,value,updated_by_user_id,updated_at)VALUES('image_root_directory',?,'user',?)").run(imageRoot, now);
   db.query("INSERT INTO documents (id, folder_name, title, thumbnail_file_name, page_count) VALUES ('document', 'document', 'Document', '1.jpg', 3)").run();
   db.query("INSERT INTO document_pages (id, document_id, file_name, page_order) VALUES ('local', 'document', '1.jpg', 1), ('remote', 'document', '2.jpg', 2), ('third', 'document', '3.jpg', 3)").run();
   db.query("INSERT INTO annotation_tasks (id, document_id, assignee_user_id, workflow_status, created_at, updated_at) VALUES ('task', 'document', 'user', 'pending', ?, ?)").run(now, now);

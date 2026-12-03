@@ -1,3 +1,8 @@
+import { mkdirSync, writeFileSync, unlinkSync } from "node:fs";
+import { join } from "node:path";
+import { createCanvas } from "canvas";
+import { createPrivateDatasetFixture, type PrivateDatasetFixture } from "./helpers/private-dataset";
+import { importMetadataDocuments } from "../src/lib/server/repositories/documents";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { messagesByLocale } from "../src/lib/i18n/messages";
 import { retrieveTaskEditorState } from "../src/lib/server/repositories/task-state";
@@ -7,9 +12,12 @@ import { createMigratedTestDatabase, type MigratedTestDatabase } from "./helpers
 
 const annotator: CurrentUser = { id: "ann-user", loginId: "ann", displayName: "Annotator", role: "annotator", locale: "ja" };
 let fixture: MigratedTestDatabase;
+let dataset: PrivateDatasetFixture;
 
 beforeEach(() => {
-  fixture = createMigratedTestDatabase("hanshiru-annotations-api-", 6);
+  fixture = createMigratedTestDatabase("hanshiru-annotations-api-");
+  dataset = createPrivateDatasetFixture("hanshiru-save-images-");
+  writeFileSync(dataset.imagePath("doc", "001.jpg"), createCanvas(320, 240).toBuffer("image/jpeg"));
   const now = new Date().toISOString();
   fixture.db.query("INSERT INTO users (id, login_id, display_name, role, locale, password_hash, created_at, updated_at) VALUES (?, ?, ?, 'annotator', 'ja', 'hash', ?, ?)").run(annotator.id, annotator.loginId, annotator.displayName, now, now);
   fixture.db.query("INSERT INTO documents (id, folder_name, title, thumbnail_file_name, page_count) VALUES ('doc-1', 'doc', 'Document', '001.jpg', 1)").run();
@@ -20,9 +28,21 @@ beforeEach(() => {
   fixture.db.query("INSERT INTO annotation_group_types (id, name, color_main, sort_order, created_at, updated_at) VALUES ('group-type', 'group', '#000', 1, ?, ?)").run(now, now);
 });
 
-afterEach(() => fixture.cleanup());
+afterEach(() => { dataset.cleanup(); fixture.cleanup(); });
 
 describe("task page annotation API contract v2", () => {
+  it.each(["submitted", "reviewed", "blocked"] as const)("rejects saves while %s without changing the current state", async (status) => {
+    const request = initialRequest();
+    fixture.db.query("UPDATE annotation_tasks SET workflow_status = ?, blocked_from_status = ?").run(status, status === "blocked" ? "in_progress" : null);
+
+    const response = await post(request);
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toMatchObject({ error: { code: "forbidden" } });
+    expect(fixture.db.query("SELECT annotation_state_version, last_saved_at FROM annotation_tasks").get()).toEqual({ annotation_state_version: 0, last_saved_at: null });
+    expect(fixture.db.query("SELECT COUNT(*) AS count FROM annotation_nodes").get()).toEqual({ count: 0 });
+  });
+
   it("returns a structured 400 for malformed JSON", async () => {
     const response = await invoke("{", annotator);
     expect(response.status).toBe(400);
@@ -122,6 +142,45 @@ async function invoke(body: string, user: CurrentUser | null, params = { taskId:
   return await POST({
     request: new Request("http://example.test/api/tasks/task-1/pages/task-page-1/annotations", { method: "POST", headers: { "content-type": "application/json", origin: "http://example.test" }, body }),
     locals: { currentUser: user, locale: "ja", messages: messagesByLocale.ja },
-    params
+    params,
+    fetch: globalThis.fetch
   } as Parameters<typeof POST>[0]) as Response;
 }
+
+
+it("records actual image dimensions on save and keeps them across metadata imports", async () => {
+  expect((await post(initialRequest())).status).toBe(200);
+  expect(fixture.db.query("SELECT width,height FROM document_pages").get()).toEqual({ width: 320, height: 240 });
+  const admin: CurrentUser = { ...annotator, role: "admin" };
+  importMetadataDocuments([{ folderName: "doc", title: "Document", creator: "", repository: "", collectionName: "", documentType: "", thumbnailFileName: "001.jpg", pages: [{ fileName: "001.jpg", pageOrder: 1, width: 999, height: 888 }] }], admin, fixture.db);
+  expect(fixture.db.query("SELECT width,height FROM document_pages").get()).toEqual({ width: 320, height: 240 });
+  importMetadataDocuments([{ folderName: "doc", title: "Document", creator: "", repository: "", collectionName: "", documentType: "", thumbnailFileName: "001.jpg", pages: [{ fileName: "001.jpg", pageOrder: 1, width: null, height: null }] }], admin, fixture.db);
+  expect(fixture.db.query("SELECT width,height FROM document_pages").get()).toEqual({ width: 320, height: 240 });
+});
+
+it("measures the image from the configured direct root on save", async () => {
+  const imageRoot = join(fixture.directory, "direct-root");
+  mkdirSync(join(imageRoot, "doc"), { recursive: true });
+  writeFileSync(join(imageRoot, "doc", "001.jpg"), createCanvas(640, 480).toBuffer("image/jpeg"));
+  fixture.db.query("INSERT INTO app_settings (key,value,updated_by_user_id,updated_at) VALUES ('image_root_directory',?,'ann-user',CURRENT_TIMESTAMP)").run(imageRoot);
+  expect((await post(initialRequest())).status).toBe(200);
+  expect(fixture.db.query("SELECT width,height FROM document_pages").get()).toEqual({ width: 640, height: 480 });
+});
+
+it("refreshes actual dimensions even when the annotations are unchanged", async () => {
+  expect((await post(initialRequest())).status).toBe(200);
+  writeFileSync(dataset.imagePath("doc", "001.jpg"), createCanvas(640, 480).toBuffer("image/jpeg"));
+  const response = await post(initialRequest());
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({ unchanged: true, stateVersion: 1 });
+  expect(fixture.db.query("SELECT width,height FROM document_pages").get()).toEqual({ width: 640, height: 480 });
+});
+
+it("keeps annotations and dimensions untouched when the source image cannot be read", async () => {
+  unlinkSync(dataset.imagePath("doc", "001.jpg"));
+  const response = await post(initialRequest());
+  expect(response.status).toBe(400);
+  expect(await response.json()).toMatchObject({ error: { code: "image_unavailable" } });
+  expect(fixture.db.query("SELECT last_saved_at FROM annotation_task_pages").get()).toEqual({ last_saved_at: null });
+  expect(fixture.db.query("SELECT width,height FROM document_pages").get()).toEqual({ width: 1000, height: 2000 });
+});

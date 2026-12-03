@@ -1,3 +1,4 @@
+import { basePath } from "../src/lib/server/base-path.js";
 import { mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
 import { expect, test } from "@playwright/test";
@@ -8,7 +9,7 @@ import {
 
 test("正しい認証情報でログインできる", async ({ page: browserPage }) => {
   // 明示的な label と関連付いた入力欄を、利用者が認識する名前で操作する。
-  await browserPage.goto("/login");
+  await browserPage.goto(`${basePath}/login`);
   await browserPage
     .getByLabel("ログイン ID")
     .fill(authenticationUserTestData.loginId);

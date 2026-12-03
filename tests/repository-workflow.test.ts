@@ -1,8 +1,10 @@
+import { CategorySettingsError, retrieveCategorySettings, saveCategorySettings } from "../src/lib/server/repositories/category-settings";
+import { createCategorySettingsDraft } from "../src/lib/category-settings";
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Database } from "bun:sqlite";
 import { hashPassword } from "../src/lib/server/password";
-import { blockTask, buildImageUrl, createCategoryAlias, createGroupType, createImportSource, createRelationType, createUser, importMetadataDocuments, listAdminTaskSummaries, listAdminUsers, listCategories, listCategoryAliases, listGroupTypes, listRelationTypes, persistImportedAnnotationSnapshot, retrieveImportSnapshotById, returnTaskToProgress, reviewTask, submitTask, unblockTask, updateCategory, updateCategoryAlias, updateGroupType, updateImportSource, updateRelationType, updateTaskAssignee, upsertSetting, updateUserProfile } from "../src/lib/server/repositories";
+import { blockTask, buildImageUrl, createCategoryAlias, createGroupType, createRelationType, createUser, importMetadataDocuments, listAdminTaskSummaries, listAdminUsers, listCategories, listCategoryAliases, listGroupTypes, listRelationTypes, returnTaskToProgress, reviewTask, submitTask, unblockTask, updateGroupType, updateRelationType, updateTaskAssignee, upsertSetting, updateUserProfile } from "../src/lib/server/repositories";
 import type { CurrentUser } from "../src/lib/types/domain";
 
 let db: Database;
@@ -12,12 +14,8 @@ const annotator: CurrentUser = { id: "ann-user", loginId: "ann", displayName: "A
 beforeEach(async () => {
   db = new Database(":memory:");
   db.run("PRAGMA foreign_keys = ON");
-  db.run(readFileSync("migrations/00001_initial.sql", "utf8"));
-  db.run(readFileSync("migrations/00002_annotation_graph.sql", "utf8"));
-  db.run(readFileSync("migrations/00003_graph_multi_types.sql", "utf8"));
-  db.run(readFileSync("migrations/00004_mutable_task_graph.sql", "utf8"));
-  db.run(readFileSync("migrations/00005_sequential_task_page_order.sql", "utf8"));
-  db.run(readFileSync("migrations/00006_user_activity_logs.sql", "utf8"));
+  db.run(readFileSync("migrations/00010_current_baseline.sql", "utf8"));
+  db.run(readFileSync("migrations/00011_annotation_source_directories.sql", "utf8"));
   const now = new Date().toISOString();
   const passwordHash = await hashPassword("password");
   db.query(`INSERT INTO users (id, login_id, display_name, role, locale, password_hash, created_at, updated_at) VALUES (?, ?, ?, ?, 'ja', ?, ?, ?)`).run(admin.id, admin.loginId, admin.displayName, admin.role, passwordHash, now, now);
@@ -31,11 +29,11 @@ afterEach(() => {
 
 describe("repository workflow", () => {
 
-  it("uses the protected media endpoint for default and legacy local image settings", () => {
+  it("uses the protected media endpoint for default local and explicit external image settings", () => {
     expect(buildImageUrl("doc folder", "001.jpg", db)).toBe("/media/documents/doc%20folder/001.jpg");
 
-    upsertSetting("image_base_url", "/datasets/images", admin, db);
-    expect(buildImageUrl("doc folder", "001.jpg", db)).toBe("/media/documents/doc%20folder/001.jpg");
+    upsertSetting("image_base_url", "https://images.example.test/pages/", admin, db);
+    expect(buildImageUrl("doc folder", "001.jpg", db)).toBe("https://images.example.test/pages/doc%20folder/001.jpg");
   });
 
 
@@ -55,17 +53,20 @@ describe("repository workflow", () => {
   });
 
   it("updates category metadata and rejects non-admin category edits", () => {
-    updateCategory({ id: "cat-title", name: "headline", colorMain: "#123456", descriptionMarkdown: "Used for main headings.", sortOrder: 30, isSelectable: false }, admin, db);
+    const current = retrieveCategorySettings(db);
+    const draft = createCategorySettingsDraft(current.categories, current.aliases);
+    draft.categories[0] = { ...draft.categories[0], name: "headline", colorMain: "#123456", descriptionMarkdown: "Used for main headings.", isSelectable: false };
+    saveCategorySettings({ ...draft, baseFingerprint: current.fingerprint }, admin, db);
 
     const category = listCategories(db).find((item) => item.id === "cat-title");
     expect(category).toMatchObject({
       name: "headline",
       colorMain: "#123456",
       descriptionMarkdown: "Used for main headings.",
-      sortOrder: 30,
+      sortOrder: 0,
       isSelectable: false
     });
-    expect(() => updateCategory({ id: "cat-title", name: "blocked", colorMain: "#000000", descriptionMarkdown: "", sortOrder: 1, isSelectable: true }, annotator, db)).toThrow();
+    expect(() => saveCategorySettings({ ...draft, baseFingerprint: current.fingerprint }, annotator, db)).toThrow();
   });
 
 
@@ -74,78 +75,76 @@ describe("repository workflow", () => {
     const aliasId = listCategoryAliases(db)[0]?.id;
     if (aliasId === undefined) throw new Error("category alias was not created");
 
-    updateCategoryAlias({ id: aliasId, name: "layoutAlias", descriptionMarkdown: "new description", categoryIds: ["cat-paragraph", "cat-title"], sortOrder: 40, isSelectable: false }, admin, db);
+    const current = retrieveCategorySettings(db);
+    const draft = createCategorySettingsDraft(current.categories, current.aliases);
+    draft.aliases[0] = { ...draft.aliases[0], name: "layoutAlias", descriptionMarkdown: "new description", categoryIds: ["cat-paragraph", "cat-title"], isSelectable: false };
+    saveCategorySettings({ ...draft, baseFingerprint: current.fingerprint }, admin, db);
 
     expect(listCategoryAliases(db)[0]).toMatchObject({
       id: aliasId,
       name: "layoutAlias",
       descriptionMarkdown: "new description",
       categoryIds: ["cat-paragraph", "cat-title"],
-      sortOrder: 40,
+      sortOrder: 0,
       isSelectable: false
     });
-    expect(() => updateCategoryAlias({ id: aliasId, name: "blocked", descriptionMarkdown: "", categoryIds: ["cat-title"], sortOrder: 10, isSelectable: true }, annotator, db)).toThrow();
+    expect(() => saveCategorySettings({ ...draft, baseFingerprint: current.fingerprint }, annotator, db)).toThrow();
+  });
+
+  it("saves category and alias order atomically and permits exchanging unique names", () => {
+    createCategoryAlias({ name: "First", descriptionMarkdown: "", categoryIds: ["cat-title"] }, admin, db);
+    createCategoryAlias({ name: "Second", descriptionMarkdown: "", categoryIds: ["cat-paragraph", "cat-title"] }, admin, db);
+    const current = retrieveCategorySettings(db);
+    const draft = createCategorySettingsDraft(current.categories, current.aliases);
+    [draft.categories[0].name, draft.categories[1].name] = [draft.categories[1].name, draft.categories[0].name];
+    draft.categories.reverse();
+    [draft.aliases[0].name, draft.aliases[1].name] = [draft.aliases[1].name, draft.aliases[0].name];
+    draft.aliases.reverse();
+    saveCategorySettings({ ...draft, baseFingerprint: current.fingerprint }, admin, db);
+    const saved = retrieveCategorySettings(db);
+    expect(saved.categories.map(({ id, sortOrder }) => ({ id, sortOrder }))).toEqual([
+      { id: "cat-paragraph", sortOrder: 0 }, { id: "cat-title", sortOrder: 1 },
+    ]);
+    expect(createCategorySettingsDraft(saved.categories, saved.aliases)).toEqual(draft);
+  });
+
+  it("rejects incomplete, duplicate, malformed and unknown category references without changing settings", () => {
+    createCategoryAlias({ name: "Both", descriptionMarkdown: "", categoryIds: ["cat-title"] }, admin, db);
+    const current = retrieveCategorySettings(db);
+    const draft = createCategorySettingsDraft(current.categories, current.aliases);
+    const invalidInputs: unknown[] = [
+      { ...draft, categories: draft.categories.slice(1) },
+      { ...draft, categories: [draft.categories[0], draft.categories[0]] },
+      { ...draft, categories: [{ ...draft.categories[0], isSelectable: "false" }, draft.categories[1]] },
+      { ...draft, categories: draft.categories.map((category) => ({ ...category, name: "same" })) },
+      { ...draft, aliases: [{ ...draft.aliases[0], categoryIds: ["missing"] }] },
+    ];
+    for (const input of invalidInputs) {
+      if (typeof input !== "object" || input === null) throw new Error("Invalid fixture");
+      expect(() => saveCategorySettings({ ...input, baseFingerprint: current.fingerprint }, admin, db)).toThrow(CategorySettingsError);
+      expect(retrieveCategorySettings(db)).toEqual(current);
+    }
+  });
+
+  it("rejects a stale settings revision while retaining the newer server changes", () => {
+    const current = retrieveCategorySettings(db);
+    const draft = createCategorySettingsDraft(current.categories, current.aliases);
+    db.query("UPDATE annotation_categories SET description_markdown = 'Changed elsewhere' WHERE id = 'cat-title'").run();
+    const latest = retrieveCategorySettings(db);
+    expect(() => saveCategorySettings({ ...draft, baseFingerprint: current.fingerprint }, admin, db)).toThrow(new CategorySettingsError("conflict"));
+    expect(retrieveCategorySettings(db)).toEqual(latest);
+  });
+
+  it("rolls back category names and all updates when a database write fails mid-save", () => {
+    const current = retrieveCategorySettings(db);
+    const draft = createCategorySettingsDraft(current.categories, current.aliases);
+    draft.categories[0].name = "Changed title";
+    db.run("CREATE TRIGGER fail_category_write BEFORE UPDATE OF sort_order ON annotation_categories WHEN NEW.id = 'cat-paragraph' BEGIN SELECT RAISE(ABORT, 'write failed'); END");
+    expect(() => saveCategorySettings({ ...draft, baseFingerprint: current.fingerprint }, admin, db)).toThrow("write failed");
+    expect(retrieveCategorySettings(db)).toEqual(current);
   });
 
 
-  it("updates import sources and replaces page snapshots per source", () => {
-    importMetadataDocuments([{ folderName: "doc-import", title: "Import Document", creator: "", repository: "", collectionName: "", documentType: "", thumbnailFileName: "001.jpg", pages: [{ fileName: "001.jpg", pageOrder: 1, width: 1000, height: 2000 }] }], admin, db);
-    createImportSource({ name: "Initial source", parserType: "box_json", description: "old" }, admin, db);
-    const source = db.query<{ id: string }, []>("SELECT id FROM annotation_import_sources WHERE name = 'Initial source'").get();
-    const page = db.query<{ id: string }, []>("SELECT id FROM document_pages WHERE file_name = '001.jpg'").get();
-    if (source === null || page === null) throw new Error("fixture was not created");
-
-    updateImportSource({ id: source.id, name: "Updated source", parserType: "saved_payload", description: "new" }, admin, db);
-    expect(db.query<{ name: string; parser_type: string; description: string }, [string]>("SELECT name, parser_type, description FROM annotation_import_sources WHERE id = ?").get(source.id)).toMatchObject({ name: "Updated source", parser_type: "saved_payload", description: "new" });
-    expect(() => updateImportSource({ id: source.id, name: "Blocked", parserType: "box_json", description: "" }, annotator, db)).toThrow();
-
-    upsertSetting("image_base_url", "https://cdn.example.test/images", admin, db);
-    upsertSetting("image_path_template", "{documentFolder}/pages/{pageFileName}", admin, db);
-    const first = persistImportedAnnotationSnapshot({ importSourceId: source.id, documentPageId: page.id, sourceFilePath: "first.json", rawPayload: { annotations: { boxes: [{ boxId: "b1", xyxyNormalized: [0.1, 0.1, 0.2, 0.2], categoryIds: ["cat-title"] }] }, metadata: { imageWidth: 1000, imageHeight: 2000 } } }, admin, db);
-    const storedPayload = db.query<{ payload_json: string }, [string]>("SELECT payload_json FROM annotation_import_snapshots WHERE id = ?").get(first.id);
-    if (storedPayload === null) throw new Error("snapshot payload was not stored");
-    expect(JSON.parse(storedPayload.payload_json)).not.toHaveProperty("imageUrl");
-    upsertSetting("image_base_url", "https://assets.example.test/current", admin, db);
-    expect(retrieveImportSnapshotById(first.id, db).document.imageUrl).toBe("https://assets.example.test/current/doc-import/pages/001.jpg");
-
-    const second = persistImportedAnnotationSnapshot({ importSourceId: source.id, documentPageId: page.id, sourceFilePath: "second.json", rawPayload: { annotations: { boxes: [{ boxId: "b2", xyxyNormalized: [0.3, 0.3, 0.4, 0.4], categoryIds: ["cat-paragraph"] }] }, metadata: { imageWidth: 1000, imageHeight: 2000 } } }, admin, db);
-
-    expect(second.id).toBe(first.id);
-    expect(second.sourceFilePath).toBe("second.json");
-    expect(second.document.boxes.map((box) => box.boxId)).toEqual(["b2"]);
-    expect(db.query<{ count: number }, []>("SELECT COUNT(*) AS count FROM annotation_import_snapshots").get()?.count).toBe(1);
-  });
-
-  it("resolves imported category names and creates unknown categories as non-selectable", () => {
-    importMetadataDocuments([{ folderName: "doc-category-import", title: "Category Import Document", creator: "", repository: "", collectionName: "", documentType: "", thumbnailFileName: "001.jpg", pages: [{ fileName: "001.jpg", pageOrder: 1, width: 1000, height: 2000 }] }], admin, db);
-    const page = db.query<{ id: string }, []>("SELECT id FROM document_pages WHERE file_name = '001.jpg'").get();
-    if (page === null) throw new Error("document page was not imported");
-    createImportSource({ name: "Category source", parserType: "box_json", description: "" }, admin, db);
-    const source = db.query<{ id: string }, []>("SELECT id FROM annotation_import_sources WHERE name = 'Category source'").get();
-    if (source === null) throw new Error("import source was not created");
-
-    const snapshot = persistImportedAnnotationSnapshot({ importSourceId: source.id, documentPageId: page.id, sourceFilePath: "001.json", rawPayload: { boxes: [{ boxId: "b1", xyxyNormalized: [0.1, 0.1, 0.2, 0.2], categoryIds: ["title", "mystery"] }] } }, admin, db);
-
-    expect(snapshot.document.boxes[0]?.categoryIds).toEqual(["cat-title", "mystery"]);
-    expect(db.query<{ id: string; name: string; is_selectable: number }, [string]>("SELECT id, name, is_selectable FROM annotation_categories WHERE id = ?").get("mystery")).toMatchObject({ id: "mystery", name: "mystery", is_selectable: 0 });
-    expect(listCategories(db).find((category) => category.id === "mystery")?.isSelectable).toBe(false);
-  });
-
-  it("creates complex and empty import categories as non-selectable placeholders", () => {
-    importMetadataDocuments([{ folderName: "doc-placeholder-import", title: "Placeholder Import Document", creator: "", repository: "", collectionName: "", documentType: "", thumbnailFileName: "001.jpg", pages: [{ fileName: "001.jpg", pageOrder: 1, width: 1000, height: 2000 }] }], admin, db);
-    const page = db.query<{ id: string }, []>("SELECT id FROM document_pages WHERE file_name = '001.jpg'").get();
-    if (page === null) throw new Error("document page was not imported");
-    createImportSource({ name: "Placeholder source", parserType: "box_json", description: "" }, admin, db);
-    const source = db.query<{ id: string }, []>("SELECT id FROM annotation_import_sources WHERE name = 'Placeholder source'").get();
-    if (source === null) throw new Error("import source was not created");
-
-    const snapshot = persistImportedAnnotationSnapshot({ importSourceId: source.id, documentPageId: page.id, sourceFilePath: "001.json", rawPayload: { boxes: [{ boxId: "b1", xyxyNormalized: [0.1, 0.1, 0.2, 0.2], categoryIds: ["complex", ""] }] } }, admin, db);
-
-    expect(snapshot.document.boxes[0]?.categoryIds).toEqual(["complex", "import-empty-category"]);
-    expect(db.query<{ id: string; name: string; is_selectable: number }, [string]>("SELECT id, name, is_selectable FROM annotation_categories WHERE id = ?").get("complex")).toMatchObject({ id: "complex", name: "complex", is_selectable: 0 });
-    expect(db.query<{ id: string; name: string; is_selectable: number }, [string]>("SELECT id, name, is_selectable FROM annotation_categories WHERE id = ?").get("import-empty-category")).toMatchObject({ id: "import-empty-category", name: "empty", is_selectable: 0 });
-    expect(listCategories(db).filter((category) => ["complex", "import-empty-category"].includes(category.id)).map((category) => category.isSelectable)).toEqual([false, false]);
-  });
 
   it("lists admin task summaries by filters and updates assignees", async () => {
     const reviewer: CurrentUser = { id: "reviewer-user", loginId: "reviewer", displayName: "Reviewer", role: "annotator", locale: "ja" };

@@ -17,7 +17,7 @@
 アプリを初期化してadmin userを作成した後、次のコマンドを実行する。
 
 ```sh
-HANSHIRU_DATASET_ROOT=demo-data/dataset bun run db:seed:demo
+HANSHIRU_IMAGE_ROOT=demo-data/dataset/images bun run db:seed:demo
 ```
 
-metadata import画面から確認する場合は、metadata sourceに`demo-data/dataset`を指定する。画像は`HANSHIRU_DATASET_ROOT=demo-data/dataset`で起動したアプリの認証付き`/media/documents/...` routeから配信される。
+metadata import画面から確認する場合は、metadata sourceに`demo-data/dataset`を指定する。画像は`HANSHIRU_IMAGE_ROOT=demo-data/dataset/images`で起動したアプリの認証付き`/media/documents/...` routeから配信される。

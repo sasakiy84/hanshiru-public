@@ -9,7 +9,7 @@ const annotator: CurrentUser = { id: "annotator", loginId: "annotator", displayN
 let fixture: MigratedTestDatabase;
 
 beforeEach(() => {
-  fixture = createMigratedTestDatabase("hanshiru-activity-logs-", 6);
+  fixture = createMigratedTestDatabase("hanshiru-activity-logs-");
   const now = "2026-08-03T00:00:00.000Z";
   for (const user of [admin, annotator]) {
     fixture.db.query("INSERT INTO users (id, login_id, display_name, role, locale, password_hash, created_at, updated_at) VALUES (?, ?, ?, ?, 'ja', 'hash', ?, ?)").run(user.id, user.loginId, user.displayName, user.role, now, now);

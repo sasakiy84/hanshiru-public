@@ -7,7 +7,7 @@ const annotator: CurrentUser = { id: "annotator", loginId: "annotator", displayN
 let fixture: MigratedTestDatabase;
 
 beforeEach(() => {
-  fixture = createMigratedTestDatabase("hanshiru-current-state-", 6);
+  fixture = createMigratedTestDatabase("hanshiru-current-state-");
   const now = new Date().toISOString();
   fixture.db.query("INSERT INTO users (id, login_id, display_name, role, password_hash, created_at, updated_at) VALUES (?, ?, ?, 'annotator', 'hash', ?, ?)").run(annotator.id, annotator.loginId, annotator.displayName, now, now);
   fixture.db.query("INSERT INTO documents (id, folder_name, title, thumbnail_file_name, page_count) VALUES ('doc', 'doc', 'Document', '1.jpg', 3)").run();

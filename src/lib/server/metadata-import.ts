@@ -1,7 +1,8 @@
 import { readFile } from "node:fs/promises";
 import { isAbsolute, resolve } from "node:path";
 import { isSafeDatasetPathSegment } from "$lib/server/dataset-files";
-import type { MetadataDocumentInput } from "$lib/server/repositories";
+import { MetadataImportError } from "./metadata-errors";
+import type { MetadataDocumentInput } from "$lib/types/domain";
 
 type DocumentListEntry = {
   folderName: string;
@@ -13,57 +14,64 @@ type DocumentListEntry = {
   thumbnailFileName: string;
 };
 
+const documentKeys = ["folderName", "title", "creator", "repository", "collectionName", "documentType", "thumbnailFileName"];
+
 export function parseMetadataDocumentFromPayload(documentFolder: string, listEntry: Partial<DocumentListEntry>, payload: unknown): MetadataDocumentInput {
-  // metadata API の単一 document payload を検証し、page 一覧も内部形式に変換する。
-  const record = asRecord(payload);
-  const pagesValue = Array.isArray(record.pages) ? record.pages : Array.isArray(record.files) ? record.files : [];
-  const pages = pagesValue.map((page: unknown, index: number) => parsePage(page, index + 1));
-  const folderName = readString(record.folderName) ?? readString(record.folder_name) ?? documentFolder;
+  const record = readRecord(payload, [...documentKeys, "pages"]);
+  if (!Array.isArray(record.pages)) throw new MetadataImportError("invalid_format", "metadata requires a pages array");
+  const folderName = readText(record, "folderName", documentFolder);
+  if (folderName !== documentFolder) throw new MetadataImportError("invalid_format", "metadata document folder does not match its directory");
+  const pages = record.pages.map((page: unknown, index: number) => parsePage(page, index + 1));
+  if (new Set(pages.map((page) => page.fileName)).size !== pages.length) throw new MetadataImportError("invalid_format", "metadata contains duplicate page file names");
   return {
     folderName,
-    title: readString(record.title) ?? listEntry.title ?? folderName,
-    creator: readString(record.creator) ?? listEntry.creator ?? "",
-    repository: readString(record.repository) ?? listEntry.repository ?? "",
-    collectionName: readString(record.collectionName) ?? readString(record.collection_name) ?? listEntry.collectionName ?? "",
-    documentType: readString(record.documentType) ?? readString(record.document_type) ?? listEntry.documentType ?? "",
-    thumbnailFileName: readString(record.thumbnailFileName) ?? readString(record.thumbnail_file_name) ?? listEntry.thumbnailFileName ?? pages[0]?.fileName ?? "",
+    title: readText(record, "title", listEntry.title ?? folderName),
+    creator: readText(record, "creator", listEntry.creator ?? ""),
+    repository: readText(record, "repository", listEntry.repository ?? ""),
+    collectionName: readText(record, "collectionName", listEntry.collectionName ?? ""),
+    documentType: readText(record, "documentType", listEntry.documentType ?? ""),
+    thumbnailFileName: readText(record, "thumbnailFileName", listEntry.thumbnailFileName || pages[0]?.fileName || ""),
     pages
   };
 }
 
 export function parseDocumentListPayload(payload: unknown): DocumentListEntry[] {
-  // API payload が配列か documents field のどちらでも読めるようにして、空や不正値を拒否する。
-  const record = asRecord(payload);
-  const documentsValue = Array.isArray(record.documents) ? record.documents : Array.isArray(payload) ? payload : [];
-  return documentsValue.map((value: unknown) => {
-    const document = asRecord(value);
-    const folderName = readString(document.folderName) ?? readString(document.folder_name) ?? readString(document.documentFolder) ?? "";
+  const record = readRecord(payload, ["documents"]);
+  if (!Array.isArray(record.documents)) throw new MetadataImportError("invalid_format", "metadata requires a documents array");
+  const documents = record.documents.map((value: unknown): DocumentListEntry => {
+    const document = readRecord(value, documentKeys);
+    const folderName = readText(document, "folderName", "");
+    if (!isSafeDatasetPathSegment(folderName)) throw new MetadataImportError("invalid_format", "metadata document folder is invalid");
     return {
       folderName,
-      title: readString(document.title) ?? folderName,
-      creator: readString(document.creator) ?? "",
-      repository: readString(document.repository) ?? "",
-      collectionName: readString(document.collectionName) ?? readString(document.collection_name) ?? "",
-      documentType: readString(document.documentType) ?? readString(document.document_type) ?? "",
-      thumbnailFileName: readString(document.thumbnailFileName) ?? readString(document.thumbnail_file_name) ?? ""
+      title: readText(document, "title", folderName),
+      creator: readText(document, "creator", ""),
+      repository: readText(document, "repository", ""),
+      collectionName: readText(document, "collectionName", ""),
+      documentType: readText(document, "documentType", ""),
+      thumbnailFileName: readText(document, "thumbnailFileName", "")
     };
-  }).filter((document: DocumentListEntry) => document.folderName !== "");
+  });
+  if (new Set(documents.map((document) => document.folderName)).size !== documents.length) throw new MetadataImportError("invalid_format", "metadata contains duplicate document folders");
+  return documents;
 }
 
 export async function loadMetadataDocuments(metadataSource: string): Promise<MetadataDocumentInput[]> {
-  // HTTP endpointとprivate dataset directoryを同じvalidation経路で読み、static公開をmetadata importの前提にしない。
   const source = createMetadataSource(metadataSource);
-  const listPayload = await source.read("all-documents.json");
-  const documents = parseDocumentListPayload(listPayload);
-  const imported: MetadataDocumentInput[] = [];
-  for (const document of documents) {
-    if (!isSafeDatasetPathSegment(document.folderName)) {
-      throw new Error("metadata document folder is invalid");
+  let fileName = "metadata/all-documents.json";
+  try {
+    const documents = parseDocumentListPayload(await source.read("all-documents.json"));
+    const imported: MetadataDocumentInput[] = [];
+    for (const document of documents) {
+      fileName = `metadata/${document.folderName}/metadata.json`;
+      const payload = await source.read(document.folderName, "metadata.json");
+      imported.push(parseMetadataDocumentFromPayload(document.folderName, document, payload));
     }
-    const metadataPayload = await source.read(document.folderName, "metadata.json");
-    imported.push(parseMetadataDocumentFromPayload(document.folderName, document, metadataPayload));
+    return imported;
+  } catch (caught) {
+    if (caught instanceof MetadataImportError) throw new MetadataImportError(caught.code, caught.message, fileName);
+    throw caught;
   }
-  return imported;
 }
 
 function createMetadataSource(metadataSource: string): { read: (...pathSegments: string[]) => Promise<unknown> } {
@@ -79,43 +87,57 @@ function createMetadataSource(metadataSource: string): { read: (...pathSegments:
   return {
     read: async (...pathSegments: string[]): Promise<unknown> => {
       if (!pathSegments.every(isSafeDatasetPathSegment)) {
-        throw new Error("metadata path is invalid");
+        throw new MetadataImportError("invalid_format", "metadata path is invalid");
       }
-      const payload = await readFile(resolve(metadataRoot, ...pathSegments), "utf8");
-      return JSON.parse(payload) as unknown;
+      let payload: string;
+      try { payload = await readFile(resolve(metadataRoot, ...pathSegments), "utf8"); }
+      catch { throw new MetadataImportError("unavailable", "metadata file could not be read"); }
+      try { return JSON.parse(payload) as unknown; }
+      catch (caught) {
+        if (caught instanceof SyntaxError) throw new MetadataImportError("invalid_json", "metadata JSON could not be parsed");
+        throw caught;
+      }
     },
   };
 }
 
 function parsePage(value: unknown, fallbackOrder: number): MetadataDocumentInput["pages"][number] {
-  // page payload から file name、順序、画像サイズを読み、pageOrder がない場合は配列順を使う。
-  const page = asRecord(value);
-  const fileName = readString(page.fileName) ?? readString(page.file_name) ?? readString(page.name) ?? readString(page.path) ?? `${fallbackOrder}`;
-  return {
-    fileName,
-    pageOrder: readInteger(page.pageOrder) ?? readInteger(page.page_order) ?? readInteger(page.order) ?? fallbackOrder,
-    width: readInteger(page.width),
-    height: readInteger(page.height)
-  };
+  const page = readRecord(value, ["fileName", "pageOrder", "width", "height"]);
+  const fileName = readText(page, "fileName", "");
+  if (!isSafeDatasetPathSegment(fileName)) throw new MetadataImportError("invalid_format", "metadata page file name is invalid");
+  const pageOrder = page.pageOrder ?? fallbackOrder;
+  if (typeof pageOrder !== "number" || !Number.isInteger(pageOrder) || pageOrder < 0) throw new MetadataImportError("invalid_format", "metadata page order is invalid");
+  return { fileName, pageOrder, width: readDimension(page.width), height: readDimension(page.height) };
 }
 
 async function fetchJson(url: string): Promise<unknown> {
-  // fetch 実装を差し替え可能にし、HTTP status と JSON parse の失敗を同じ境界で検出する。
-  const response = await fetch(url);
-  if (!response.ok) {
-    throw new Error(`metadata fetch failed: ${url} ${response.status}`);
+  let response: Response;
+  try { response = await fetch(url); }
+  catch { throw new MetadataImportError("unavailable", "metadata request failed"); }
+  if (!response.ok) throw new MetadataImportError("unavailable", `metadata fetch failed: ${response.status}`);
+  try { return await response.json() as unknown; }
+  catch (caught) {
+    if (caught instanceof SyntaxError) throw new MetadataImportError("invalid_json", "metadata JSON could not be parsed");
+    throw new MetadataImportError("unavailable", "metadata response could not be read");
   }
-  return response.json() as Promise<unknown>;
 }
 
-function asRecord(value: unknown): Record<string, unknown> {
-  return typeof value === "object" && value !== null ? value as Record<string, unknown> : {};
+function readRecord(value: unknown, keys: string[]): Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) throw new MetadataImportError("invalid_format", "metadata must be an object");
+  const record = value as Record<string, unknown>;
+  if (Object.keys(record).some((key) => !keys.includes(key))) throw new MetadataImportError("invalid_format", "metadata contains an unsupported field");
+  return record;
 }
 
-function readString(value: unknown): string | null {
-  return typeof value === "string" && value.trim() !== "" ? value.trim() : null;
+function readText(record: Record<string, unknown>, key: string, fallback: string): string {
+  const value = record[key];
+  if (value === undefined) return fallback;
+  if (typeof value !== "string") throw new MetadataImportError("invalid_format", "metadata text field is invalid");
+  return value.trim() || fallback;
 }
 
-function readInteger(value: unknown): number | null {
-  return typeof value === "number" && Number.isInteger(value) ? value : null;
+function readDimension(value: unknown): number | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "number" || !Number.isInteger(value) || value <= 0) throw new MetadataImportError("invalid_format", "metadata image dimension is invalid");
+  return value;
 }

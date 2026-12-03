@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { messagesByLocale } from "../src/lib/i18n/messages";
 import { reviewTask, submitTask } from "../src/lib/server/repositories";
 import { retrieveTaskEditorState, saveTaskPageState } from "../src/lib/server/repositories/task-state";
-import { actions } from "../src/routes/admin/preview/[documentFolder]/[pageFileName]/+page.server";
+import { actions, load } from "../src/routes/admin/preview/[documentFolder]/[pageFileName]/+page.server";
 import type { CurrentUser } from "../src/lib/types/domain";
 import { createMigratedTestDatabase, type MigratedTestDatabase } from "./helpers/test-database";
 
@@ -12,7 +12,7 @@ const annotator: CurrentUser = { id: "annotator", loginId: "annotator", displayN
 let fixture: MigratedTestDatabase;
 
 beforeEach(() => {
-  fixture = createMigratedTestDatabase("hanshiru-admin-preview-actions-", 6);
+  fixture = createMigratedTestDatabase("hanshiru-admin-preview-actions-");
   const now = new Date().toISOString();
   fixture.db.query("INSERT INTO users (id, login_id, display_name, role, password_hash, created_at, updated_at) VALUES (?, ?, ?, ?, 'hash', ?, ?), (?, ?, ?, ?, 'hash', ?, ?)").run(admin.id, admin.loginId, admin.displayName, admin.role, now, now, annotator.id, annotator.loginId, annotator.displayName, annotator.role, now, now);
   fixture.db.query("INSERT INTO documents (id, folder_name, title, thumbnail_file_name, page_count) VALUES ('doc', 'doc', 'Document', '001.jpg', 1)").run();
@@ -59,3 +59,14 @@ async function expectRedirect(promise: Promise<unknown>, location: string): Prom
     expect(caught.location).toBe(location);
   }
 }
+
+
+describe("canonical admin preview targets", () => {
+  it("loads a current task page with the target parameter", async () => {
+    const result = await load({ locals: { currentUser: admin, messages: messagesByLocale.ja }, params: { documentFolder: "doc", pageFileName: "001.jpg" }, url: new URL("http://example.test/admin/preview/doc/001.jpg?target=task-page:task-page") } as Parameters<typeof load>[0]);
+    expect(result).toMatchObject({ selectedTarget: "task-page:task-page", selectedTaskPage: { taskId: "task", taskPageId: "task-page" } });
+  });
+  it("rejects the old mode and id parameters", async () => {
+    await expect(load({ locals: { currentUser: admin, messages: messagesByLocale.ja }, params: { documentFolder: "doc", pageFileName: "001.jpg" }, url: new URL("http://example.test/admin/preview/doc/001.jpg?mode=task-page&id=task-page") } as Parameters<typeof load>[0])).rejects.toMatchObject({ status: 400 });
+  });
+});

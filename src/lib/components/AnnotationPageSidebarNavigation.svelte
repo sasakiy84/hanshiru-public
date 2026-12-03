@@ -6,9 +6,13 @@
     backTarget,
     backLabel,
     pageNumber,
+    totalPages,
     fileName,
     hasPrevious,
     hasNext,
+    hasLatestSavedPage = false,
+    onLatestSavedPageNavigate,
+    navigationPending = false,
     messages,
     onNavigate,
     onBack,
@@ -18,9 +22,13 @@
       | { kind: "document"; documentFolder: string };
     backLabel: string;
     pageNumber: number;
+    totalPages: number;
     fileName: string;
     hasPrevious: boolean;
     hasNext: boolean;
+    hasLatestSavedPage?: boolean;
+    onLatestSavedPageNavigate?: () => void;
+    navigationPending?: boolean;
     messages: MessageBundle;
     onNavigate: (direction: "previous" | "next") => void;
     onBack?: (event: MouseEvent) => void;
@@ -42,20 +50,27 @@
       onclick={onBack}>{backLabel}</a
     >
   {/if}
-  <h1>{messages.page} {pageNumber}</h1>
+  <h1>{messages.page} {pageNumber}/{totalPages}</h1>
   <p>{fileName}</p>
 </section>
 <nav class="page-navigation" aria-label={messages.page}>
   <button
     type="button"
-    disabled={!hasPrevious}
+    disabled={navigationPending || !hasPrevious}
     onclick={() => onNavigate("previous")}>{messages.previousPage}</button
   >
   <button
     type="button"
-    disabled={!hasNext}
+    disabled={navigationPending || !hasNext}
     onclick={() => onNavigate("next")}>{messages.nextPage}</button
   >
+  {#if onLatestSavedPageNavigate !== undefined}
+    <button
+      type="button"
+      disabled={navigationPending || !hasLatestSavedPage}
+      onclick={onLatestSavedPageNavigate}>{messages.latestSavedPage}</button
+    >
+  {/if}
 </nav>
 
 <style>
@@ -90,7 +105,8 @@
   }
   .page-navigation {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
     gap: 8px;
   }
   .page-navigation button {

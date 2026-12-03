@@ -1,8 +1,11 @@
 import { isHttpError, json, type RequestHandler } from "@sveltejs/kit";
-import { AnnotationStateConflictError, saveTaskPageState } from "$lib/server/repositories";
-import type { AnnotationBox, AnnotationGraphGroup, AnnotationGraphGroupMember, AnnotationNodeRef, AnnotationRelation, AnnotationSaveRequest, ErrorResponse } from "$lib/types/domain";
+import { UnknownAnnotationCategoriesError, AnnotationStateConflictError, saveTaskPageState, retrieveEditableTaskPageForAccess, buildImageUrl, retrieveImageRootDirectory } from "$lib/server/repositories";
+import { isAnnotationBox, isAnnotationGroup, isAnnotationRelation, isRecord, hasOnlyKeys } from "$lib/annotation/annotation-payload";
+import { getDatabase } from "$lib/server/db";
+import { readDocumentImageDimensions, DocumentImageDimensionsError } from "$lib/server/document-image-dimensions";
+import type { AnnotationSaveRequest, ErrorResponse } from "$lib/types/domain";
 
-export const POST: RequestHandler = async ({ request, locals, params }) => {
+export const POST: RequestHandler = async ({ request, locals, params, fetch }) => {
   if (locals.currentUser === null) {
     return json({ error: { code: "unauthenticated", reason: locals.messages.signInRequired } } satisfies ErrorResponse, { status: 401 });
   }
@@ -24,8 +27,12 @@ export const POST: RequestHandler = async ({ request, locals, params }) => {
   }
 
   try {
-    return json(saveTaskPageState(params.taskId, params.taskPageId, locals.currentUser, payload));
+    const taskPage = retrieveEditableTaskPageForAccess(params.taskId, params.taskPageId, locals.currentUser);
+    const dimensions = await readDocumentImageDimensions({ imageReference: buildImageUrl(taskPage.documentFolder, taskPage.fileName), imageRootDirectory: retrieveImageRootDirectory(), fetch });
+    return json(saveTaskPageState(params.taskId, params.taskPageId, locals.currentUser, payload, getDatabase(), dimensions));
   } catch (caught) {
+    if (caught instanceof DocumentImageDimensionsError) return json({ error: { code: caught.code, reason: caught.code === "image_too_large" ? locals.messages.imageTooLarge : locals.messages.imageUnavailable } } satisfies ErrorResponse, { status: 400 });
+    if (caught instanceof UnknownAnnotationCategoriesError) return json({ error: { code: "unknown_categories", reason: locals.messages.unknownAnnotationCategories } } satisfies ErrorResponse, { status: 400 });
     if (caught instanceof AnnotationStateConflictError) {
       return json({
         error: { code: "annotation_state_conflict", reason: locals.messages.conflict },
@@ -50,50 +57,4 @@ function isAnnotationSaveRequest(value: Record<string, unknown>): value is Annot
     && Array.isArray(value.boxes) && value.boxes.every(isAnnotationBox)
     && Array.isArray(value.groups) && value.groups.every(isAnnotationGroup)
     && Array.isArray(value.relations) && value.relations.every(isAnnotationRelation);
-}
-
-function isAnnotationBox(value: unknown): value is AnnotationBox {
-  if (!isRecord(value) || !hasOnlyKeys(value, ["boxId", "xyxyNormalized", "categoryIds", "confidence", "text"])) return false;
-  return typeof value.boxId === "string" && value.boxId.trim() !== ""
-    && Array.isArray(value.xyxyNormalized) && value.xyxyNormalized.length === 4 && value.xyxyNormalized.every((coordinate) => typeof coordinate === "number" && Number.isFinite(coordinate))
-    && Array.isArray(value.categoryIds) && value.categoryIds.every((id) => typeof id === "string")
-    && typeof value.confidence === "number" && Number.isFinite(value.confidence)
-    && (value.text === null || typeof value.text === "string");
-}
-
-function isAnnotationGroup(value: unknown): value is AnnotationGraphGroup {
-  return isRecord(value) && hasOnlyKeys(value, ["groupId", "groupTypeIds", "members"])
-    && typeof value.groupId === "string" && value.groupId.trim() !== ""
-    && Array.isArray(value.groupTypeIds) && value.groupTypeIds.every((id) => typeof id === "string")
-    && Array.isArray(value.members) && value.members.every(isGroupMember);
-}
-
-function isGroupMember(value: unknown): value is AnnotationGraphGroupMember {
-  if (!isRecord(value) || typeof value.memberId !== "string" || !Number.isInteger(value.memberOrder) || Number(value.memberOrder) < 0) return false;
-  return value.memberType === "box"
-    ? hasOnlyKeys(value, ["memberId", "memberType", "memberBoxId", "memberOrder"]) && typeof value.memberBoxId === "string"
-    : value.memberType === "group" && hasOnlyKeys(value, ["memberId", "memberType", "memberGroupId", "memberOrder"]) && typeof value.memberGroupId === "string";
-}
-
-function isAnnotationRelation(value: unknown): value is AnnotationRelation {
-  return isRecord(value) && hasOnlyKeys(value, ["relationId", "relationTypeIds", "source", "target"])
-    && typeof value.relationId === "string" && value.relationId.trim() !== ""
-    && Array.isArray(value.relationTypeIds) && value.relationTypeIds.every((id) => typeof id === "string")
-    && isNodeRef(value.source) && isNodeRef(value.target);
-}
-
-function isNodeRef(value: unknown): value is AnnotationNodeRef {
-  return isRecord(value) && hasOnlyKeys(value, ["taskPageId", "nodeType", "nodeId"])
-    && typeof value.taskPageId === "string" && value.taskPageId.trim() !== ""
-    && (value.nodeType === "box" || value.nodeType === "group")
-    && typeof value.nodeId === "string" && value.nodeId.trim() !== "";
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function hasOnlyKeys(value: Record<string, unknown>, allowed: string[]): boolean {
-  const keys = Object.keys(value);
-  return keys.length === allowed.length && keys.every((key) => allowed.includes(key));
 }
