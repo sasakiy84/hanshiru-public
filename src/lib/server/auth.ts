@@ -1,3 +1,4 @@
+import { basePath } from "./base-path.js";
 import { createHash, randomBytes } from "node:crypto";
 import { redirect } from "@sveltejs/kit";
 import type { Cookies } from "@sveltejs/kit";
@@ -74,7 +75,7 @@ export function retrieveCurrentUserFromCookie(cookies: Cookies): CurrentUser | n
 export function setSessionCookie(cookies: Cookies, token: string): void {
   // session id を HTTP-only cookie に保存し、開発環境以外では secure 属性を付ける。
   cookies.set(sessionCookieName, token, {
-    path: "/",
+    path: basePath || "/",
     httpOnly: true,
     sameSite: "lax",
     secure: process.env.NODE_ENV === "production",
@@ -88,13 +89,13 @@ export function clearSession(cookies: Cookies): void {
   if (token !== undefined) {
     getDatabase().query("DELETE FROM sessions WHERE token_hash = ?").run(hashSessionToken(token));
   }
-  cookies.delete(sessionCookieName, { path: "/" });
+  cookies.delete(sessionCookieName, { path: basePath || "/" });
 }
 
 export function requireLogin(user: CurrentUser | null): CurrentUser {
   // route/action の入口でログイン必須を表現し、未ログインなら共通の 401 を投げる。
   if (user === null) {
-    throw redirect(303, "/login");
+    throw redirect(303, `${basePath}/login`);
   }
   return user;
 }
@@ -103,7 +104,7 @@ export function requireAdmin(user: CurrentUser | null): CurrentUser {
   // admin 専用処理の入口で role を確認し、権限不足を共通の 403 にする。
   const currentUser = requireLogin(user);
   if (currentUser.role !== "admin") {
-    throw redirect(303, "/tasks");
+    throw redirect(303, `${basePath}/tasks`);
   }
   return currentUser;
 }

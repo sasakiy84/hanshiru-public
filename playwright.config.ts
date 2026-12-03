@@ -1,3 +1,4 @@
+import { basePath } from "./src/lib/server/base-path.js";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "@playwright/test";
@@ -6,7 +7,7 @@ import { authenticationStatePath } from "./e2e/fixtures/authentication";
 const port = 4187;
 const baseURL = `http://127.0.0.1:${port}`;
 const repositoryRoot = dirname(fileURLToPath(import.meta.url));
-const playwrightDatasetRoot = resolve(repositoryRoot, "e2e/static");
+const playwrightDatasetRoot = resolve(repositoryRoot, "e2e/static/images");
 const playwrightDatabasePath = resolve(
   repositoryRoot,
   "data/playwright.sqlite",
@@ -16,7 +17,7 @@ const playwrightDatabasePath = resolve(
 const e2ePassword = "hanshiru-e2e-only-do-not-reuse";
 process.env.DATABASE_URL = playwrightDatabasePath;
 process.env.PLAYWRIGHT_E2E_PASSWORD = e2ePassword;
-process.env.HANSHIRU_DATASET_ROOT = playwrightDatasetRoot;
+process.env.HANSHIRU_IMAGE_ROOT = playwrightDatasetRoot;
 
 export default defineConfig({
   testDir: "e2e",
@@ -59,11 +60,12 @@ export default defineConfig({
     cwd: repositoryRoot,
     env: {
       DATABASE_URL: playwrightDatabasePath,
-      HANSHIRU_DATASET_ROOT: playwrightDatasetRoot,
+      HANSHIRU_IMAGE_ROOT: playwrightDatasetRoot,
+      HANSHIRU_BASE_PATH: basePath,
       PLAYWRIGHT_E2E: "1",
       PLAYWRIGHT_E2E_PASSWORD: e2ePassword,
     },
-    url: `${baseURL}/login`,
+    url: `${baseURL}${basePath}/login`,
     reuseExistingServer: false,
     timeout: 120_000,
   },

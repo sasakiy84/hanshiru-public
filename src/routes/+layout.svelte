@@ -1,11 +1,17 @@
 <script lang="ts">
   import { afterNavigate } from "$app/navigation";
   import { resolve } from "$app/paths";
-  import type { Snippet } from "svelte";
+  import { onMount, type Snippet } from "svelte";
+  import favicon from "$lib/assets/favicon.svg";
   import type { LayoutData } from "./$types";
 
   let { data, children }: { data: LayoutData; children: Snippet } = $props();
   const m = $derived(data.messages);
+  let localeSelectReady = $state(false);
+
+  onMount(() => {
+    localeSelectReady = true;
+  });
 
   afterNavigate(({ from, to }) => {
     if (data.currentUser === null || to === null) return;
@@ -22,6 +28,7 @@
 </script>
 
 <svelte:head>
+  <link rel="icon" type="image/svg+xml" href={favicon} />
   <title>{m.appName}</title>
   <meta name="viewport" content="width=device-width, initial-scale=1" />
 </svelte:head>
@@ -31,17 +38,23 @@
   <nav aria-label="Primary navigation">
     <a href={resolve("/")}>{m.navDocuments}</a>
     <a href={resolve("/tasks")}>{m.navTasks}</a>
+    <a href={resolve("/considerations")}>{m.considerations}</a>
     {#if data.currentUser?.role === "admin"}
       <a href={resolve("/admin/users")}>{m.navAdmin}</a>
     {/if}
   </nav>
   <div class="session">
     {#if data.currentUser}
-      <span>{data.currentUser.displayName}</span>
-      <form method="post" action="/api/locale" class="locale-form">
+      <a href={resolve("/account")} aria-label={`${m.account}: ${data.currentUser.displayName}`}>{data.currentUser.displayName}</a>
+      <form method="post" action={resolve("/api/locale")} class="locale-form">
         <input type="hidden" name="returnTo" value={data.returnTo} />
         <label>
-          <select name="locale" aria-label={m.language}>
+          <select
+            name="locale"
+            aria-label={m.language}
+            disabled={!localeSelectReady}
+            onchange={(event) => event.currentTarget.form?.requestSubmit()}
+          >
             <option value="ja" selected={data.locale === "ja"}
               >{m.japanese}</option
             >
@@ -50,9 +63,8 @@
             >
           </select>
         </label>
-        <button type="submit">{m.update}</button>
       </form>
-      <form method="post" action="/login?/logout">
+      <form method="post" action={`${resolve("/login")}?/logout`}>
         <button type="submit">{m.logout}</button>
       </form>
     {:else}
@@ -76,6 +88,12 @@
       sans-serif;
     color: #17202a;
     background: #f6f7f9;
+  }
+
+  :global(body:has(.annotation-workspace)) {
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
+    height: 100dvh;
   }
 
   :global(a) {

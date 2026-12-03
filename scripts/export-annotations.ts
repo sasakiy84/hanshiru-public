@@ -3,7 +3,8 @@ import { basename, dirname, resolve } from "node:path";
 import { Database } from "bun:sqlite";
 import { toSavedAnnotationExportPayload, toTaskExportManifest, pageJsonFileName } from "../src/lib/server/annotation-export";
 import { assertSchemaVersion, getDatabasePath } from "../src/lib/server/db";
-import { listAnnotationExportTasks } from "../src/lib/server/repositories";
+import { readDocumentImageDimensions, DocumentImageDimensionsError, type ImageDimensions } from "../src/lib/server/document-image-dimensions";
+import { buildImageUrl, retrieveImageRootDirectory, listAnnotationExportTasks } from "../src/lib/server/repositories";
 
 type Options = { output: string | null; taskId: string | null };
 type ExportFile = { relativePath: string; value: object };
@@ -14,21 +15,21 @@ const outputDirectory = resolve(options.output);
 if (existsSync(outputDirectory)) fail(`output directory already exists: ${outputDirectory}`);
 const sourceSnapshotStartedAt = new Date().toISOString();
 const db = new Database(getDatabasePath(), { readonly: true, strict: true });
-let files: ExportFile[];
+let imageRootDirectory: string;
+let tasks: ReturnType<typeof listAnnotationExportTasks>;
+const imageReferences = new Map<string, string>();
 try {
   assertSchemaVersion(db);
   db.run("BEGIN");
   try {
-    const tasks = listAnnotationExportTasks(options.taskId, db);
+    imageRootDirectory = retrieveImageRootDirectory(db);
+    tasks = listAnnotationExportTasks(options.taskId, db);
     if (options.taskId !== null && tasks.length === 0) fail(`task was not found: ${options.taskId}`);
-    files = tasks.flatMap((task) => {
-      const taskFiles: ExportFile[] = [{ relativePath: `${safeSegment(task.task.id)}/task.json`, value: toTaskExportManifest(task, sourceSnapshotStartedAt) }];
-      for (const { taskPage, state, imageWidth, imageHeight } of task.pages) {
-        if (taskPage.lastSavedAt !== null) taskFiles.push({ relativePath: `${safeSegment(task.task.id)}/${safeSegment(taskPage.documentFolder)}/${safeSegment(pageJsonFileName(taskPage.fileName))}`, value: toSavedAnnotationExportPayload({ taskPage, state, relations: task.relations, imageWidth, imageHeight }) });
+    for (const task of tasks) {
+      for (const { taskPage } of task.pages) {
+        if (taskPage.lastSavedAt !== null) imageReferences.set(taskPage.id, buildImageUrl(taskPage.documentFolder, taskPage.fileName, db));
       }
-      return taskFiles;
-    });
-    assertUniquePaths(files);
+    }
     db.run("COMMIT");
   } catch (caught) {
     if (db.inTransaction) db.run("ROLLBACK");
@@ -37,6 +38,30 @@ try {
 } finally {
   db.close();
 }
+
+// DB snapshotの取得後に画像を読み、長いread transactionを作らない。
+const files: ExportFile[] = [];
+const dimensionsByImage = new Map<string, ImageDimensions>();
+for (const task of tasks) {
+  files.push({ relativePath: `${safeSegment(task.task.id)}/task.json`, value: toTaskExportManifest(task, sourceSnapshotStartedAt) });
+  for (const { taskPage, state } of task.pages) {
+    if (taskPage.lastSavedAt === null) continue;
+    const imageReference = imageReferences.get(taskPage.id);
+    if (imageReference === undefined) fail("export image reference is missing");
+    let dimensions = dimensionsByImage.get(imageReference);
+    if (dimensions === undefined) {
+      try {
+        dimensions = await readDocumentImageDimensions({ imageReference, imageRootDirectory, fetch: globalThis.fetch, allowedOrigin: /^https?:\/\//.test(imageReference) ? new URL(imageReference).origin : undefined });
+      } catch (caught) {
+        if (caught instanceof DocumentImageDimensionsError) fail(`cannot read image dimensions: ${taskPage.documentFolder}/${taskPage.fileName}`);
+        throw caught;
+      }
+      dimensionsByImage.set(imageReference, dimensions);
+    }
+    files.push({ relativePath: `${safeSegment(task.task.id)}/${safeSegment(taskPage.documentFolder)}/${safeSegment(pageJsonFileName(taskPage.fileName))}`, value: toSavedAnnotationExportPayload({ taskPage, state, relations: task.relations, imageWidth: dimensions.width, imageHeight: dimensions.height }) });
+  }
+}
+assertUniquePaths(files);
 
 const stagingDirectory = `${outputDirectory}.tmp-${crypto.randomUUID()}`;
 try {

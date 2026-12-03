@@ -22,13 +22,13 @@ let previousDatasetRoot: string | undefined;
 
 beforeEach(() => {
   fixture = createMigratedTestDatabase("hanshiru-document-image-api-");
-  previousDatasetRoot = process.env.HANSHIRU_DATASET_ROOT;
-  process.env.HANSHIRU_DATASET_ROOT = join(fixture.directory, "datasets");
-  mkdirSync(join(process.env.HANSHIRU_DATASET_ROOT, "images", "doc"), {
+  previousDatasetRoot = process.env.HANSHIRU_IMAGE_ROOT;
+  process.env.HANSHIRU_IMAGE_ROOT = join(fixture.directory, "datasets", "images");
+  mkdirSync(join(process.env.HANSHIRU_IMAGE_ROOT, "doc"), {
     recursive: true,
   });
   writeFileSync(
-    join(process.env.HANSHIRU_DATASET_ROOT, "images", "doc", "1.jpg"),
+    join(process.env.HANSHIRU_IMAGE_ROOT, "doc", "1.jpg"),
     new Uint8Array([0xff, 0xd8, 0xff, 0xd9]),
   );
 
@@ -51,14 +51,23 @@ beforeEach(() => {
 
 afterEach(() => {
   if (previousDatasetRoot === undefined) {
-    delete process.env.HANSHIRU_DATASET_ROOT;
+    delete process.env.HANSHIRU_IMAGE_ROOT;
   } else {
-    process.env.HANSHIRU_DATASET_ROOT = previousDatasetRoot;
+    process.env.HANSHIRU_IMAGE_ROOT = previousDatasetRoot;
   }
   fixture.cleanup();
 });
 
 describe("authenticated document image endpoint", () => {
+  it("uses the configured image directory directly without an images subdirectory", async () => {
+    const directRoot = join(fixture.directory, "shared-medium");
+    mkdirSync(join(directRoot, "doc"), { recursive: true });
+    writeFileSync(join(directRoot, "doc", "1.jpg"), new Uint8Array([1, 2, 3]));
+    fixture.db.query("INSERT INTO app_settings (key,value,updated_by_user_id,updated_at) VALUES ('image_root_directory',?,'user',CURRENT_TIMESTAMP)").run(directRoot);
+    const response = await requestImage(user, "doc", "1.jpg");
+    expect(response.status).toBe(200);
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(new Uint8Array([1, 2, 3]));
+  });
   it("returns 401 without exposing an image to an anonymous request", async () => {
     const response = await requestImage(null, "doc", "1.jpg");
 
@@ -84,7 +93,7 @@ describe("authenticated document image endpoint", () => {
 
   it("does not serve a file that is not registered as the requested document page", async () => {
     writeFileSync(
-      join(process.env.HANSHIRU_DATASET_ROOT!, "images", "doc", "secret.jpg"),
+      join(process.env.HANSHIRU_IMAGE_ROOT!, "doc", "secret.jpg"),
       new Uint8Array([1, 2, 3]),
     );
 

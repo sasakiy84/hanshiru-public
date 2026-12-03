@@ -1,3 +1,4 @@
+import { basePath } from "./src/lib/server/base-path.js";
 import adapter from "svelte-adapter-bun";
 import { vitePreprocess } from "@sveltejs/vite-plugin-svelte";
 
@@ -5,7 +6,8 @@ import { vitePreprocess } from "@sveltejs/vite-plugin-svelte";
 const config = {
   preprocess: vitePreprocess(),
   kit: {
-    adapter: adapter()
+    adapter: adapter(),
+    paths: { base: basePath }
   }
 };
 

@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { resolve } from "$app/paths";
   import { buildGroupBounds } from "$lib/annotation/graph-operations";
   import { parseAnnotationTargetPageResponse } from "$lib/annotation/save-response";
   import AnnotationCropPreview from "$lib/components/AnnotationCropPreview.svelte";
@@ -154,16 +153,11 @@
         ? ""
         : `${existingRemoteNode.nodeType}:${existingRemoteNode.nodeId}`;
     try {
-      const relativeUrl = targetNodesUrlTemplate.replace(
+      const targetNodesUrl = targetNodesUrlTemplate.replace(
         "{taskPageId}",
         encodeURIComponent(taskPageId),
       );
-      const response = await fetch(
-        relativeUrl.startsWith("/")
-          ? `${resolve("/")}${relativeUrl.slice(1)}`
-          : relativeUrl,
-        { signal: controller.signal },
-      );
+      const response = await fetch(targetNodesUrl, { signal: controller.signal });
       if (!response.ok) throw new Error(messages.relationTargetLoadFailed);
       const body = parseAnnotationTargetPageResponse(await response.json());
       if (body === null)
@@ -288,20 +282,20 @@
     : messages.editRelation}
   onclose={() => abortController?.abort()}
 >
-  <div class="relation-picker-content">
-    <header>
-      <h2>{editingRelation === null
-          ? messages.addCrossPageRelation
-          : messages.editRelation}</h2>
-      <button type="button" onclick={closePicker}>{messages.close}</button>
-    </header>
+  <header>
+    <h2>{editingRelation === null
+        ? messages.addCrossPageRelation
+        : messages.editRelation}</h2>
+    <button type="button" onclick={closePicker}>{messages.close}</button>
+  </header>
 
+  <div class="relation-picker-content">
     <section class="page-selection" aria-label={messages.relationTargetPage}>
       <div class="section-heading">
         <h3>{messages.relationTargetPage}</h3>
         <p>{messages.relationTargetPageHelp}</p>
       </div>
-      <div class="page-grid" role="list">
+      <div class="page-grid" class:page-grid-expanded={targetTaskPageId === ""} role="list">
         {#each availablePages as summary (summary.taskPage.id)}
           <div role="listitem">
             <button
@@ -409,6 +403,8 @@
                   imageHeight={pickerState.response.document.imageHeight}
                   xyxyNormalized={box.xyxyNormalized}
                   label={`box: ${box.text?.trim() || box.boxId}`}
+                  previewWidth={192}
+                  previewHeight={144}
                 />
                 <span class="target-node-details">
                   <strong>box: {box.text?.trim() || box.boxId}</strong>
@@ -437,6 +433,8 @@
                     imageHeight={pickerState.response.document.imageHeight}
                     xyxyNormalized={previewCoordinates}
                     label={`group: ${group.groupId}`}
+                    previewWidth={192}
+                    previewHeight={144}
                   />
                 {:else}
                   <span class="missing-preview" aria-hidden="true">—</span>
@@ -493,27 +491,42 @@
 
 <style>
   .relation-picker {
-    width: min(960px, calc(100vw - 32px));
+    box-sizing: border-box;
+    width: min(1600px, calc(100vw - 32px));
+    max-width: none;
     max-height: calc(100dvh - 32px);
+    overflow: hidden;
     border: 1px solid #94a3b8;
     border-radius: 10px;
     padding: 0;
+  }
+  .relation-picker[open] {
+    display: flex;
+    flex-direction: column;
   }
   .relation-picker::backdrop {
     background: rgb(15 23 42 / 45%);
   }
   .relation-picker-content {
+    box-sizing: border-box;
     display: grid;
+    min-height: 0;
     gap: 18px;
-    max-height: calc(100dvh - 32px);
     overflow: auto;
     padding: 18px;
   }
   header {
     display: flex;
+    flex: none;
     align-items: center;
     justify-content: space-between;
     gap: 16px;
+    padding: 12px 18px;
+    border-bottom: 1px solid #d8dee8;
+    background: #fff;
+  }
+  header button {
+    flex-shrink: 0;
   }
   h2,
   h3,
@@ -543,11 +556,14 @@
   }
   .page-grid {
     display: grid;
-    max-height: min(330px, 38dvh);
-    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    max-height: min(440px, 48dvh);
+    grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
     gap: 10px;
     overflow: auto;
     padding: 2px;
+  }
+  .page-grid-expanded {
+    max-height: max(10rem, calc(100dvh - 11rem));
   }
   .page-card {
     box-sizing: border-box;
@@ -581,7 +597,7 @@
   }
   .page-thumbnail {
     display: flex;
-    height: 150px;
+    height: 240px;
     align-items: center;
     justify-content: center;
     overflow: hidden;
@@ -601,13 +617,13 @@
   }
   .target-list {
     display: grid;
-    max-height: 360px;
+    max-height: min(560px, 60dvh);
     overflow: auto;
     gap: 6px;
   }
   .target-preview {
     position: relative;
-    width: min(100%, 620px);
+    width: min(100%, 1060px);
     margin: 0 auto;
   }
   .target-preview img {
@@ -656,7 +672,7 @@
   }
   .target-node-card {
     display: grid;
-    grid-template-columns: auto 76px minmax(0, 1fr);
+    grid-template-columns: auto 192px minmax(0, 1fr);
     gap: 8px;
     border: 1px solid #d8dee8;
     border-radius: 7px;
@@ -669,8 +685,8 @@
   }
   .missing-preview {
     display: flex;
-    width: 76px;
-    height: 57px;
+    width: 192px;
+    height: 144px;
     align-items: center;
     justify-content: center;
     border: 1px solid rgb(51 65 85 / 22%);
@@ -705,11 +721,20 @@
     .relation-picker-content {
       padding: 12px;
     }
+    header {
+      padding-inline: 12px;
+    }
     .page-grid {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
+      grid-template-columns: minmax(0, 1fr);
     }
     .page-thumbnail {
-      height: 120px;
+      height: 240px;
+    }
+    .target-node-card {
+      grid-template-columns: auto minmax(0, 1fr);
+    }
+    .target-node-details {
+      grid-column: 1 / -1;
     }
   }
 </style>

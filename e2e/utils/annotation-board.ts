@@ -1,3 +1,4 @@
+import { basePath } from "../../src/lib/server/base-path.js";
 import { expect, type Locator, type Page } from "@playwright/test";
 import type { AnnotationGraphNode } from "../../src/lib/types/domain";
 
@@ -18,7 +19,7 @@ export async function openDocumentTaskPage(options: {
   documentTitle: string;
 }): Promise<void> {
   const { browserPage, documentTitle } = options;
-  await browserPage.goto("/tasks");
+  await browserPage.goto(`${basePath}/tasks`);
   const taskRow = browserPage
     .getByRole("row")
     .filter({ hasText: documentTitle });

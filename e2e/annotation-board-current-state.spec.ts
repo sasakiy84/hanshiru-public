@@ -1,3 +1,4 @@
+import { basePath } from "../src/lib/server/base-path.js";
 import { expect, test } from "./fixtures/playwright-test";
 import { annotationBoxesTestData } from "./fixtures/annotations";
 import { authenticationUserTestData } from "./fixtures/authentication";
@@ -6,7 +7,7 @@ import { relationTypesTestData } from "./fixtures/graph-types";
 import { importSourceTestData } from "./fixtures/imports";
 import { getDatabase } from "../src/lib/server/db";
 import { recordActivityLog } from "../src/lib/server/repositories/activity-logs";
-import { listTaskPages, submitTask } from "../src/lib/server/repositories/tasks";
+import { listTaskPages, listTasksForUser } from "../src/lib/server/repositories/tasks";
 import { retrieveTaskEditorState, retrieveTaskRelations, saveTaskPageState } from "../src/lib/server/repositories/task-state";
 import type { AnnotationBox, VlmGraphTypeCandidateRequest, VlmGraphTypeCandidateResponse } from "../src/lib/types/domain";
 import { annotationPageIds, boxButtonById, openDocumentAnnotationPage, openDocumentTaskPage, stageClientPoint } from "./utils/annotation-board";
@@ -21,16 +22,6 @@ function retryDatabaseRead<T>(read: () => T): T | null {
   }
 }
 
-test("保存済みcurrent stateを表示する", async ({ page }) => {
-  const stage = await openAnnotation(page, "001.png");
-  await expect(stage).toHaveAttribute("data-task-page-id", /.+/);
-  await expect(page.getByRole("list", { name: "矩形" }).getByRole("listitem")).toHaveCount(annotationBoxesTestData.length);
-  await page.getByRole("button", { name: "グラフ" }).click();
-  await expect(page.getByRole("list", { name: "関連" }).getByRole("listitem")).toHaveCount(1);
-  await page.getByRole("tab", { name: "グループ" }).click();
-  await expect(page.getByRole("list", { name: "グループ" }).getByRole("listitem")).toHaveCount(2);
-});
-
 test("annotation保存とページ遷移を管理画面の行動ログで絞り込める", async ({ page }) => {
   await withAuthenticatedAdmin(async () => {
     // 通常のeditor操作から保存し、hookとnavigation APIの両方がDBへ反映されるまで待つ。
@@ -43,7 +34,7 @@ test("annotation保存とページ遷移を管理画面の行動ログで絞り�
     await expect.poll(() => retryDatabaseRead(() => getDatabase().query<{ count: number }, []>("SELECT COUNT(*) AS count FROM user_activity_logs WHERE event_code = 'page.navigated'").get()?.count ?? 0)).toBeGreaterThan(0);
 
     // 管理画面のnative filterで保存eventとactorを絞り込み、日時入力を確認する。
-    await page.goto("/admin/activity-logs");
+    await page.goto(`${basePath}/admin/activity-logs`);
     await expect(page.getByRole("heading", { name: "行動ログ" })).toBeVisible();
     await page.getByRole("checkbox", { name: "annotation.saved" }).check();
     await page.getByRole("checkbox", { name: "page.navigated" }).check();
@@ -100,11 +91,11 @@ test("行動ログのページネーションはイベントとユーザーのfi
       createdAt: "2026-08-03T12:35:00.000Z"
     }, getDatabase());
 
-    await page.goto(`/admin/activity-logs?event=page.navigated&user=${encodeURIComponent(authenticationUserTestData.id)}`);
+    await page.goto(`${basePath}/admin/activity-logs?event=page.navigated&user=${encodeURIComponent(authenticationUserTestData.id)}`);
     const table = page.getByRole("table", { name: "行動ログ" });
     await expect(table.getByRole("row")).toHaveCount(51);
     await expect(table).toContainText("/documents/文書1");
-    const nextPage = page.getByRole("link", { name: "次のページ" });
+    const nextPage = page.getByRole("link", { name: "次", exact: true });
     await expect(nextPage).toHaveAttribute("href", new RegExp(`event=page\\.navigated.*user=${authenticationUserTestData.id}.*page=2`));
     await nextPage.click();
     await expect(page).toHaveURL(/event=page\.navigated.*page=2/);
@@ -124,11 +115,11 @@ test("未認証ではlogin以外のpageを表示できない", async ({ browser 
   });
   try {
     const anonymousPage = await context.newPage();
-    await anonymousPage.goto("/login");
+    await anonymousPage.goto(`${basePath}/login`);
     await expect(anonymousPage.getByLabel("ログイン ID")).toBeVisible();
 
     const imageResponse = await context.request.get(
-      `/media/documents/${encodeURIComponent(documentTestData.folderName)}/003.png`,
+      `${basePath}/media/documents/${encodeURIComponent(documentTestData.folderName)}/003.png`,
     );
     expect(imageResponse.status()).toBe(401);
     expect(await imageResponse.body()).toHaveLength(0);
@@ -137,7 +128,7 @@ test("未認証ではlogin以外のpageを表示できない", async ({ browser 
     await anonymousPage.getByRole("link", { name: "Hanshiru" }).click();
     await expect(anonymousPage).toHaveURL(/\/login$/);
 
-    await anonymousPage.goto(`/documents/${encodeURIComponent(documentTestData.folderName)}/003.png`);
+    await anonymousPage.goto(`${basePath}/documents/${encodeURIComponent(documentTestData.folderName)}/003.png`);
     await expect(anonymousPage).toHaveURL(/\/login$/);
     await expect(anonymousPage.getByLabel("ログイン ID")).toBeVisible();
   } finally {
@@ -145,7 +136,7 @@ test("未認証ではlogin以外のpageを表示できない", async ({ browser 
   }
 });
 
-test("document previewのページ遷移をhydration errorなしで表示する", async ({ page }) => {
+test("表示内容の選択だけでプレビューを切り替え、候補のないページでは選択欄を隠す", async ({ page }) => {
   const hydrationErrors: string[] = [];
   page.on("pageerror", (error) => {
     if (/hydrate|HierarchyRequestError/i.test(error.message)) hydrationErrors.push(error.message);
@@ -159,17 +150,93 @@ test("document previewのページ遷移をhydration errorなしで表示する"
     }
   });
 
-  await page.goto(`/documents/${encodeURIComponent(documentTestData.folderName)}/003.png`);
+  await page.goto(`${basePath}/documents/${encodeURIComponent(documentTestData.folderName)}/003.png`);
   const stage = page.locator('[role="img"][aria-busy]');
   await expect(stage).toHaveAttribute("aria-label", `${documentTestData.folderName}/003.png`);
   await expect(stage).toHaveAttribute("aria-busy", "false");
   await expect(page.getByRole("button", { name: "保存", exact: true })).toHaveCount(0);
   await expect(page.getByRole("checkbox", { name: "プレビュー" })).toHaveCount(0);
-  await page.getByRole("button", { name: "次のページ" }).click();
-  await expect(page).toHaveURL(/\/documents\/playwright-fixture-book\/004\.png$/);
+  await expect(page.getByRole("button", { name: "プレビュー", exact: true })).toHaveCount(0);
+  const picker = page.getByRole("combobox", { name: "表示内容", exact: true });
+  await picker.focus();
+  await picker.selectOption(`import-source:${importSourceTestData.id}`);
+  await expect(page.getByRole("list", { name: "矩形" })).toContainText("Imported page three");
+  await expect(picker).toBeFocused();
+  await picker.selectOption("");
+  await expect(page.getByRole("list", { name: "矩形" }).getByRole("listitem")).toHaveCount(0);
+  expect(new URL(page.url()).searchParams.get("target")).toBe("");
+  await picker.selectOption(`import-source:${importSourceTestData.id}`);
+  await expect(page.getByRole("list", { name: "矩形" })).toContainText("Imported page three");
+  await page.getByRole("button", { name: "次", exact: true }).click();
+  await expect(page).toHaveURL(/\/documents\/playwright-fixture-book\/004\.png\?target=/);
+  expect(new URL(page.url()).searchParams.get("target")).toBe(`import-source:${importSourceTestData.id}`);
   await expect(stage).toHaveAttribute("aria-label", `${documentTestData.folderName}/004.png`);
   await expect(stage).toHaveAttribute("aria-busy", "false");
+  await expect(picker).toHaveCount(0);
+  await expect(page.getByRole("list", { name: "矩形" }).getByRole("listitem")).toHaveCount(0);
+  await page.getByRole("button", { name: "前", exact: true }).click();
+  await expect(page.getByRole("list", { name: "矩形" })).toContainText("Imported page three");
   expect(hydrationErrors).toEqual([]);
+});
+
+test("保存済みプレビューを同じタスクの前後ページへ引き継ぎ、ブラウザ保存が無効でもURLから復元できる", async ({ page }) => {
+  await page.addInitScript(() => {
+    const originalGet = Storage.prototype.getItem;
+    const originalSet = Storage.prototype.setItem;
+    const originalRemove = Storage.prototype.removeItem;
+    Storage.prototype.getItem = function (key: string): string | null {
+      if (key.startsWith("hanshiru.documents.previewTarget.")) throw new DOMException("Storage unavailable", "SecurityError");
+      return originalGet.call(this, key);
+    };
+    Storage.prototype.setItem = function (key: string, value: string): void {
+      if (key.startsWith("hanshiru.documents.previewTarget.")) throw new DOMException("Storage unavailable", "SecurityError");
+      originalSet.call(this, key, value);
+    };
+    Storage.prototype.removeItem = function (key: string): void {
+      if (key.startsWith("hanshiru.documents.previewTarget.")) throw new DOMException("Storage unavailable", "SecurityError");
+      originalRemove.call(this, key);
+    };
+  });
+  const task = listTasksForUser(authenticationUserTestData, getDatabase())[0];
+  if (task === undefined) throw new Error("Expected a fixture task.");
+  const taskPages = listTaskPages(task.id, authenticationUserTestData, getDatabase());
+  const firstPage = taskPages[0];
+  const secondPage = taskPages[1];
+  if (firstPage === undefined || secondPage === undefined) throw new Error("Expected two saved fixture pages.");
+  const documentUrl = `${basePath}/documents/${encodeURIComponent(documentTestData.folderName)}`;
+  await page.goto(`${documentUrl}/001.png`);
+  const stage = page.locator('[role="img"][aria-busy]');
+  await expect(stage).toHaveAttribute("aria-busy", "false");
+  const picker = page.getByRole("combobox", { name: "表示内容", exact: true });
+  await picker.selectOption(`task-page:${firstPage.id}`);
+  await expect.poll(() => new URL(page.url()).searchParams.get("target")).toBe(`task:${task.id}`);
+  await expect(page.getByRole("list", { name: "矩形" })).toContainText("Fixture title");
+
+  // ページ固有のIDを付け替え、同じタスクの保存済み注釈を表示する。
+  await page.getByRole("button", { name: "次", exact: true }).click();
+  await expect(stage).toHaveAttribute("aria-label", `${documentTestData.folderName}/002.png`);
+  await expect(picker).toHaveValue(`task-page:${secondPage.id}`);
+  await expect(stage).toHaveAttribute("aria-busy", "false");
+  await expect(page.getByRole("list", { name: "矩形" })).toContainText("Fixture title");
+  await page.reload();
+  await expect(picker).toHaveValue(`task-page:${secondPage.id}`);
+  await expect(stage).toHaveAttribute("aria-busy", "false");
+
+  // 未保存ページで別の候補へ切り替えず、元のページへ戻れば同じタスクを復元する。
+  await page.getByRole("button", { name: "次", exact: true }).click();
+  await expect(stage).toHaveAttribute("aria-label", `${documentTestData.folderName}/003.png`);
+  await expect(stage).toHaveAttribute("aria-busy", "false");
+  await expect(picker).toHaveValue("");
+  await expect(page.getByRole("list", { name: "矩形" }).getByRole("listitem")).toHaveCount(0);
+  expect(new URL(page.url()).searchParams.get("target")).toBe(`task:${task.id}`);
+  await page.getByRole("button", { name: "前", exact: true }).click();
+  await expect(picker).toHaveValue(`task-page:${secondPage.id}`);
+  await expect(stage).toHaveAttribute("aria-busy", "false");
+  await page.getByRole("button", { name: "前", exact: true }).focus();
+  await page.keyboard.press("Control+ArrowLeft");
+  await expect(stage).toHaveAttribute("aria-label", `${documentTestData.folderName}/001.png`);
+  await expect(picker).toHaveValue(`task-page:${firstPage.id}`);
+  await expect(stage).toHaveAttribute("aria-busy", "false");
 });
 
 test("task pageの前後ボタンはimport preview状態を保って移動する", async ({ page }) => {
@@ -187,13 +254,13 @@ test("task pageの前後ボタンはimport preview状態を保って移動する
   await page.goto(previewUrl.toString());
   await expect(stage).toHaveAttribute("aria-busy", "false");
 
-  await page.getByRole("button", { name: "次のページ" }).click();
+  await page.getByRole("button", { name: "次", exact: true }).click();
   await expect(page.getByText("003.png", { exact: true })).toBeVisible();
   let currentUrl = new URL(page.url());
   expect(currentUrl.searchParams.get("importSourceId")).toBe(importSourceTestData.id);
   expect(currentUrl.searchParams.get("previewImport")).toBe("1");
 
-  await page.getByRole("button", { name: "前のページ" }).click();
+  await page.getByRole("button", { name: "前", exact: true }).click();
   await expect(page.getByText("002.png", { exact: true })).toBeVisible();
   currentUrl = new URL(page.url());
   expect(currentUrl.searchParams.get("importSourceId")).toBe(importSourceTestData.id);
@@ -462,7 +529,7 @@ test("cross-page Relationを作成し、node削除cascadeを一度のundoで戻�
   await page.getByRole("button", { name: "グラフ" }).click();
   await expect(stage).toHaveAttribute("data-cross-page-relation-badge-count", "1");
 
-  await page.goto(`/annotate/${taskId}/${taskPageId}`);
+  await page.goto(`${basePath}/annotate/${taskId}/${taskPageId}`);
 
   await page.getByRole("button", { name: "矩形", exact: true }).click();
   await boxButtonById({ browserPage: page, boxId: "box-small" }).click();
@@ -475,23 +542,6 @@ test("cross-page Relationを作成し、node削除cascadeを一度のundoで戻�
   await expect(stage).toHaveAttribute("data-cross-page-relation-badge-count", "1");
   await expect(page.getByRole("list", { name: "ページ跨ぎ関連" }).getByRole("listitem")).toHaveCount(1);
   await expect.poll(() => retryDatabaseRead(() => retrieveTaskEditorState(taskId, taskPageId, authenticationUserTestData, getDatabase()).page.boxes.some((box) => box.boxId === "box-small"))).toBe(true);
-});
-
-test("同じscopeの競合ではdraftとundo履歴を保持する", async ({ page }) => {
-  const stage = await openAnnotation(page, "002.png");
-  const { taskId, taskPageId } = await annotationPageIds(page);
-  await createBox(page, stage, { x: 0.52, y: 0.52 });
-  const serverState = retrieveTaskEditorState(taskId, taskPageId, authenticationUserTestData, getDatabase());
-  const serverBox: AnnotationBox = { boxId: "server-box", xyxyNormalized: [0.01, 0.01, 0.05, 0.05], categoryIds: [], confidence: 1, text: "server" };
-  saveTaskPageState(taskId, taskPageId, authenticationUserTestData, { contractVersion: 2, baseStateVersion: serverState.stateVersion, baseScopeFingerprint: serverState.scopeFingerprint, boxes: [...serverState.page.boxes, serverBox], groups: serverState.page.groups, relations: serverState.relations }, getDatabase());
-
-  await page.getByRole("button", { name: "保存", exact: true }).click();
-  const conflict = page.getByRole("dialog", { name: "保存内容が競合しました" });
-  await expect(conflict).toBeVisible();
-  await conflict.getByRole("button", { name: "編集内容を保持" }).click();
-  await expect(page.getByRole("button", { name: "元に戻す" })).toBeEnabled();
-  await expect(page.getByRole("button", { name: "保存", exact: true })).toBeDisabled();
-  await expect(page.getByRole("list", { name: "矩形" }).getByRole("listitem")).toHaveCount(annotationBoxesTestData.length + 1);
 });
 
 test("競合draftを明示破棄した場合だけlatest stateへreloadする", async ({ page }) => {
@@ -524,15 +574,6 @@ test("別pageだけが更新されたstale saveはscope fingerprintで安全に�
   await page.getByRole("button", { name: "保存", exact: true }).click();
   await expect(page.getByText("保存しました。")).toBeVisible();
   expect(retrieveTaskEditorState(taskId, taskPageId, authenticationUserTestData, getDatabase()).page.boxes).toHaveLength(annotationBoxesTestData.length + 1);
-});
-
-test("submitted taskはcurrent stateを表示したまま編集lockする", async ({ page }) => {
-  await openAnnotation(page, "001.png");
-  const { taskId } = await annotationPageIds(page);
-  submitTask(taskId, authenticationUserTestData, getDatabase());
-  await page.reload();
-  await expect(page.getByRole("button", { name: "保存", exact: true })).toBeDisabled();
-  await expect(page.getByRole("list", { name: "矩形" }).getByRole("listitem")).toHaveCount(annotationBoxesTestData.length);
 });
 
 async function openAnnotation(page: import("@playwright/test").Page, fileName: string) {

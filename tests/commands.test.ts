@@ -2,9 +2,56 @@ import { describe, expect, it } from "vitest";
 import {
   buildAnnotationBoxTemplateFromSelection,
   buildAnnotationCommandFromKeyboard,
+  canEdit,
 } from "../src/lib/annotation/commands";
 
 describe("annotation keyboard commands", () => {
+  it.each([
+    { key: "a", ctrlKey: true, metaKey: false, readonly: true },
+    { key: "A", ctrlKey: false, metaKey: true, readonly: false },
+  ])(
+    "builds a category visibility toggle for primary modifier plus A: %j",
+    (shortcut) => {
+      expect(
+        buildAnnotationCommandFromKeyboard({
+          ...shortcut,
+          shiftKey: false,
+          targetTagName: null,
+          selectedBoxCount: 0,
+          workflowStatus: "reviewed",
+          dirty: false,
+        })?.code,
+      ).toBe("category.toggleAllVisibility");
+    },
+  );
+
+  it("leaves Ctrl+Shift+A and Ctrl+Alt+A to the browser", () => {
+    for (const modifiers of [
+      { shiftKey: true, altKey: false },
+      { shiftKey: false, altKey: true },
+    ]) {
+      expect(
+        buildAnnotationCommandFromKeyboard({
+          ...modifiers,
+          key: "a",
+          ctrlKey: true,
+          metaKey: false,
+          targetTagName: null,
+          selectedBoxCount: 0,
+          workflowStatus: "in_progress",
+          readonly: false,
+          dirty: false,
+        }),
+      ).toBeNull();
+    }
+  });
+
+  it("allows editing only pending and in-progress tasks outside preview mode", () => {
+    const statuses = ["pending", "in_progress", "submitted", "reviewed", "blocked"] as const;
+    expect(statuses.filter((status) => canEdit(status, false))).toEqual(["pending", "in_progress"]);
+    expect(statuses.some((status) => canEdit(status, true))).toBe(false);
+  });
+
   it.each([
     [{ key: "z", ctrlKey: true, metaKey: false, shiftKey: false, canUndo: true }, "annotation.undo"],
     [{ key: "z", ctrlKey: false, metaKey: true, shiftKey: true, canRedo: true }, "annotation.redo"],
@@ -71,6 +118,7 @@ describe("annotation keyboard commands", () => {
     "does not build editor shortcuts while focus is in %s",
     (targetTagName) => {
       const shortcuts = [
+        { key: "a", ctrlKey: true, metaKey: false },
         { key: "Delete", ctrlKey: false, metaKey: false },
         { key: "ArrowLeft", ctrlKey: true, metaKey: false },
         { key: "ArrowRight", ctrlKey: false, metaKey: true },

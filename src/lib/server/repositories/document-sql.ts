@@ -18,8 +18,6 @@ export type DocumentPageRowUpsert = {
   documentId: string;
   fileName: string;
   pageOrder: number;
-  width: number | null;
-  height: number | null;
 };
 
 export function upsertDocumentRow(
@@ -56,12 +54,10 @@ export function upsertDocumentPageRows(
   pages: DocumentPageRowUpsert[],
 ): void {
   const upsertPage = db.query(
-    `INSERT INTO document_pages (id, document_id, file_name, page_order, width, height)
-     VALUES (?, ?, ?, ?, ?, ?)
+    `INSERT INTO document_pages (id, document_id, file_name, page_order)
+     VALUES (?, ?, ?, ?)
      ON CONFLICT(document_id, file_name) DO UPDATE SET
-       page_order = excluded.page_order,
-       width = excluded.width,
-       height = excluded.height`,
+       page_order = excluded.page_order`,
   );
   pages.forEach((page) => {
     upsertPage.run(
@@ -69,8 +65,6 @@ export function upsertDocumentPageRows(
       page.documentId,
       page.fileName,
       page.pageOrder,
-      page.width,
-      page.height,
     );
   });
 }

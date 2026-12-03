@@ -18,6 +18,10 @@ type ParsedPasswordHash = {
   key: Buffer;
 };
 
+export function generatePassword(): string {
+  return randomBytes(18).toString("base64url");
+}
+
 export async function hashPassword(password: string): Promise<string> {
   // salt と scrypt の parameter を hash 文字列に含め、検証時に同じ条件を再現できるようにする。
   const salt = randomBytes(16);

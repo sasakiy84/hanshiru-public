@@ -1,3 +1,4 @@
+import { basePath } from "../../src/lib/server/base-path.js";
 import type {
   AnnotationBox,
   AnnotationDocument,
@@ -93,7 +94,7 @@ function annotationDocument(
   return {
     documentFolder: documentTestData.folderName,
     pageFileName,
-    imageUrl: `/media/documents/${documentTestData.folderName}/${pageFileName}`,
+    imageUrl: `${basePath}/media/documents/${documentTestData.folderName}/${pageFileName}`,
     imageWidth: documentTestData.imageWidth,
     imageHeight: documentTestData.imageHeight,
     boxes: annotationBoxesTestData,

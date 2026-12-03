@@ -11,9 +11,9 @@ export type PrivateDatasetFixture = {
 };
 
 export function createPrivateDatasetFixture(prefix: string): PrivateDatasetFixture {
-  const previousDatasetRoot = process.env.HANSHIRU_DATASET_ROOT;
+  const previousDatasetRoot = process.env.HANSHIRU_IMAGE_ROOT;
   const root = mkdtempSync(join(tmpdir(), prefix));
-  process.env.HANSHIRU_DATASET_ROOT = root;
+  process.env.HANSHIRU_IMAGE_ROOT = join(root, "images");
   return {
     root,
     imagePath: (documentFolder: string, pageFileName: string): string => {
@@ -25,9 +25,9 @@ export function createPrivateDatasetFixture(prefix: string): PrivateDatasetFixtu
       `${protectedDocumentImageBaseUrl}/${encodeURIComponent(documentFolder)}/${encodeURIComponent(pageFileName)}`,
     cleanup: (): void => {
       if (previousDatasetRoot === undefined) {
-        delete process.env.HANSHIRU_DATASET_ROOT;
+        delete process.env.HANSHIRU_IMAGE_ROOT;
       } else {
-        process.env.HANSHIRU_DATASET_ROOT = previousDatasetRoot;
+        process.env.HANSHIRU_IMAGE_ROOT = previousDatasetRoot;
       }
       rmSync(root, { recursive: true, force: true });
     },

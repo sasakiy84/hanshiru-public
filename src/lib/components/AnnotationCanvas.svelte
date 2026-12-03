@@ -1,6 +1,16 @@
 <script lang="ts">
+  import { createAnnotationSaveController } from "$lib/annotation/save-controller";
+  import { emptyConsiderationFingerprint, parseConsiderationResponse } from "$lib/annotation/considerations";
+  import { parseAnnotationSaveError } from "$lib/annotation/save-response";
+  import BoxConsiderationEditor from "$lib/components/BoxConsiderationEditor.svelte";
+  import { rememberRecentDocument } from "$lib/recent-documents";
+  import { imageScaleToFit } from "$lib/annotation/viewport";
+  import {
+    annotationDisplaySettingsKey,
+    parseAnnotationDisplaySettings,
+  } from "$lib/annotation/display-settings";
   import { resolve } from "$app/paths";
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import type { Snippet } from "svelte";
   import type Konva from "konva";
   import {
@@ -27,6 +37,7 @@
     transformEditorBox,
   } from "$lib/annotation/editor-transitions";
   import {
+    moveSelectedBoxesWithinImage,
     pointToNormalizedBox,
     retrieveBoxesIntersectingRange,
     scaledImageRectToNormalizedBox,
@@ -34,6 +45,7 @@
   import {
     annotationBoxPixelRect,
     boxArea,
+    buildAnnotationEdgeRenderAttrs,
     buildAnnotationRenderBoxes,
     colorWithAlpha,
   } from "$lib/annotation/rendering";
@@ -47,7 +59,14 @@
     nodeReferencesGroup,
     retrieveGroupMemberBoxIds,
   } from "$lib/annotation/graph-operations";
+  import {
+    buildCategoryCountSummary,
+    buildGraphTypeCountSummary,
+    filterAndSortAnnotationBoxes,
+    type BoxSortOrder,
+  } from "$lib/annotation/sidebar-summary";
   import AnnotationToolbar from "$lib/components/AnnotationToolbar.svelte";
+  import { boxCategorySelectionState, toggleBoxCategory } from "$lib/annotation/box-categories";
   import AnnotationCropPreview from "$lib/components/AnnotationCropPreview.svelte";
   import AnnotationRelationPicker from "$lib/components/AnnotationRelationPicker.svelte";
   import MarkdownDescriptionList from "$lib/components/MarkdownDescriptionList.svelte";
@@ -60,7 +79,6 @@
     parseVlmGraphTypeCandidateResponse,
     readErrorReason,
   } from "$lib/annotation/vlm-candidate-response";
-  import { parseAnnotationSaveResponse } from "$lib/annotation/save-response";
   import type {
     AnnotationBox,
     AnnotationCategory,
@@ -77,7 +95,8 @@
     AnnotationRelation,
     AnnotationRemoteNodeSummary,
     AnnotationRelationType,
-    AnnotationSaveRequest,
+    AnnotationSaveResponse,
+    BoxConsideration,
     AnnotationTargetPageSummary,
     AnnotationTaskPage,
     GraphTypeColorDefaults,
@@ -118,12 +137,14 @@
     messages: MessageBundle;
     onDirtyChange?: (dirty: boolean) => void;
     onSaveHandle?: (saveCurrent: () => Promise<boolean>) => void;
-    onSaveSuccess?: () => void | Promise<void>;
+    onSaveSuccess?: (result: AnnotationSaveResponse, hasUnsavedChanges: boolean) => void | Promise<void>;
+    initialConsiderations?: BoxConsideration[];
+    initialSelectedBoxId?: string | null;
     onPageNavigate?: (direction: "previous" | "next") => void;
     onTaskPageNavigate?: (taskPageId: string) => void;
     onConflictReload?: () => void | Promise<void>;
     initiallyDirty?: boolean;
-    sidebarControls?: Snippet;
+    sidebarControls?: Snippet<[textEditor: Snippet]>;
     allowPreviewGeometryEdit?: boolean;
   };
 
@@ -162,6 +183,8 @@
     onDirtyChange,
     onSaveHandle,
     onSaveSuccess,
+    initialConsiderations = [],
+    initialSelectedBoxId = null,
     onPageNavigate,
     onTaskPageNavigate,
     onConflictReload,
@@ -180,7 +203,15 @@
   let history = $state.raw<AnnotationEditorHistory | null>(null);
   let editorMode = $state<"region" | "graph">("region");
   let graphPanelTab = $state<"relations" | "groups">("relations");
-  let selectedBoxIds = $state<string[]>([]);
+  let selectedBoxCandidates = $state<string[]>([]);
+  let considerations = $state.raw<BoxConsideration[]>([]);
+  let considerationDrafts = $state.raw<Record<string, string | null>>({});
+  let savedBoxIds = $state.raw<Set<string>>(new Set());
+  let considerationSaveStatus = $state<"idle" | "loading" | "success" | "error">("idle");
+  let considerationError = $state<string | null>(null);
+  let pendingSaveAll: Promise<boolean> | null = null;
+  const considerationEditable = $derived(!readonly && taskId !== undefined && taskPageId !== undefined);
+  const considerationDirty = $derived(Object.keys(considerationDrafts).some((id) => boxes.some((box) => box.boxId === id)));
   let selectedGroupId = $state<string | null>(null);
   let selectedMemberGroupIds = $state<string[]>([]);
   let selectedEdgeId = $state<string | null>(null);
@@ -194,15 +225,25 @@
   let finalizingSave = $state(false);
   let notice = $state<string | null>(null);
   let scale = $state(1);
+  const sidebarId = $props.id();
+  let displaySettings = $state(parseAnnotationDisplaySettings(null));
+  const boxDisplayStyle = $derived(
+    editorMode === "graph" ? displaySettings.graphBoxStyle : displaySettings,
+  );
+  let displaySettingsLoaded = $state(false);
+  $effect(() => rememberRecentDocument(document.documentFolder));
   let currentStateVersion = $state(0);
   let currentScopeFingerprint = $state("0".repeat(64));
   let conflictBlocked = $state(false);
   let conflictDialog: HTMLDialogElement;
   let imageSize = $state({ width: 1200, height: 1600 });
+  type CategoryMenuMode = "category" | "categories" | "alias";
+  let contextMenuElement = $state<HTMLDivElement>();
   let contextMenu = $state<{
     x: number;
     y: number;
-    mode: "category" | "alias";
+    mode: CategoryMenuMode;
+    boxIds: string[];
   } | null>(null);
   const contextMenuViewportMargin = 8;
   const contextMenuWidth = 240;
@@ -215,28 +256,10 @@
     y: number;
   } | null>(null);
   let copiedTemplate = $state<AnnotationBoxTemplate | null>(null);
-  let boxCategoryFilter = $state("all");
+  const selectedCategoryKeys = $derived(displaySettings.selectedCategoryKeys);
   let boxSortOrder = $state<BoxSortOrder>("document");
   let showBoxPreviews = $state(true);
 
-  type BoxSortOrder =
-    | "document"
-    | "area_asc"
-    | "area_desc"
-    | "coordinate_asc"
-    | "coordinate_desc";
-  type BoxCategoryCount = {
-    key: string;
-    name: string;
-    count: number;
-    color: string;
-  };
-  type GraphTypeCount = {
-    key: string;
-    name: string;
-    count: number;
-    color: string;
-  };
   type VlmGraphTypeCandidateState =
     | { status: "idle" }
     | {
@@ -265,9 +288,20 @@
     (editable || allowPreviewGeometryEdit) && editorMode === "region",
   );
   const graphEditable = $derived(editable);
+  const visibleBoxes = $derived(
+    filterAndSortAnnotationBoxes(boxes, selectedCategoryKeys, boxSortOrder),
+  );
+  const visibleBoxIds = $derived(new Set(visibleBoxes.map((box) => box.boxId)));
+  const selectedBoxIds = $derived(
+    selectedBoxCandidates.filter((boxId) => visibleBoxIds.has(boxId)),
+  );
   const selectedBoxes = $derived(
     boxes.filter((box: AnnotationBox) => selectedBoxIds.includes(box.boxId)),
   );
+  const contextMenuBoxes = $derived.by((): AnnotationBox[] => {
+    const targets = new Set(contextMenu?.boxIds ?? selectedBoxIds);
+    return boxes.filter((box) => targets.has(box.boxId));
+  });
   const selectedExistingMemberGroupIds = $derived(
     selectedMemberGroupIds.filter((groupId: string) =>
       groups.some((group: AnnotationGraphGroup) => group.groupId === groupId),
@@ -281,18 +315,36 @@
     const hover = hoveredBox;
     return hover === null
       ? null
-      : (boxes.find((box: AnnotationBox) => box.boxId === hover.boxId) ?? null);
+      : (visibleBoxes.find((box: AnnotationBox) => box.boxId === hover.boxId) ??
+          null);
   });
-  const filteredBoxes = $derived(
-    sortedBoxes(
-      boxes.filter((box: AnnotationBox) => matchesBoxCategoryFilter(box)),
+  const categoryCountSummary = $derived(
+    buildCategoryCountSummary(boxes, categories, messages),
+  );
+  const allCategoriesSelected = $derived(
+    selectedCategoryKeys === null ||
+      categoryCountSummary.every((item) =>
+        selectedCategoryKeys?.includes(item.key),
+      ),
+  );
+  const noCategoriesSelected = $derived(
+    categoryCountSummary.every(
+      (item) =>
+        selectedCategoryKeys !== null && !selectedCategoryKeys.includes(item.key),
     ),
   );
-  const categoryCountSummary = $derived(buildCategoryCountSummary(boxes));
   const relationTypeCountSummary = $derived(
-    buildRelationTypeCountSummary(edges),
+    buildGraphTypeCountSummary(
+      edges.map((edge) => edge.relationTypeIds),
+      relationTypes,
+    ),
   );
-  const groupTypeCountSummary = $derived(buildGroupTypeCountSummary(groups));
+  const groupTypeCountSummary = $derived(
+    buildGraphTypeCountSummary(
+      groups.map((group) => group.groupTypeIds),
+      groupTypes,
+    ),
+  );
   const currentRemoteNodeSummaries = $derived([
     ...remoteNodeSummaries.filter(
       (summary) => !draftRemoteNodeSummaries.some(
@@ -478,12 +530,32 @@
   let rangeStart: { x: number; y: number } | null = null;
   let resizeObserver: ResizeObserver | null = null;
   let saveToastTimeout: ReturnType<typeof setTimeout> | null = null;
-  let saveInFlight: Promise<boolean> | null = null;
-  let fittedInitialImage = false;
+  const { save } = createAnnotationSaveController({
+    readState: () => ({
+      canSave: canEdit(workflowStatus, readonly) && !conflictBlocked,
+      dirty,
+      url: saveUrl,
+      stateVersion: currentStateVersion,
+      scopeFingerprint: currentScopeFingerprint,
+    }),
+    readSnapshot: currentEditorSnapshot,
+    onSaved: applySavedState,
+    onFailure: (failure) => {
+      if (failure.kind === "conflict") {
+        conflictBlocked = true;
+        notice = messages.conflict;
+        if (!conflictDialog.open) conflictDialog.showModal();
+      } else {
+        notice = failure.reason ?? messages.saveFailed;
+      }
+    },
+  });
+  let fitToViewport = true;
   let canvasReady = $state(false);
 
-  const viewportMarginRatio = 0.15;
-  const minimumScale = 0.4;
+  const panMarginRatio = 0.15;
+  const fitViewportMargin = 8;
+  let minimumScale = 0.4;
   const maximumScale = 2;
 
   function attachScrollHost(element: HTMLDivElement): void {
@@ -495,6 +567,13 @@
   }
 
   onMount(() => {
+    try {
+      const stored = localStorage.getItem(annotationDisplaySettingsKey);
+      if (stored !== null) displaySettings = parseAnnotationDisplaySettings(JSON.parse(stored));
+    } catch {
+      // ストレージが無効な環境や壊れた保存値では、既定の表示設定で編集を続ける。
+    }
+    displaySettingsLoaded = true;
     let disposed = false;
     void mountCanvas(() => disposed);
 
@@ -525,6 +604,7 @@
       resizeObserver = null;
       if (saveToastTimeout !== null) clearTimeout(saveToastTimeout);
       host.removeEventListener("contextmenu", handleDomContextMenu);
+      host.removeEventListener("click", handleDomClick, true);
       host.removeEventListener("dblclick", handleDomDoubleClick);
       host.removeEventListener("pointerdown", handleDomPointerDown);
       scrollHost.removeEventListener("wheel", handleWheel);
@@ -532,11 +612,30 @@
     };
   });
 
+  $effect(() => {
+    if (!displaySettingsLoaded) return;
+    const serialized = JSON.stringify(displaySettings);
+    try {
+      localStorage.setItem(annotationDisplaySettingsKey, serialized);
+    } catch {
+      // 保存できない場合も、現在の画面には設定を反映する。
+    }
+  });
+
   async function mountCanvas(isDisposed: () => boolean): Promise<void> {
     const konvaModule = await import("konva");
     if (isDisposed()) return;
     konva = konvaModule.default;
     boxes = structuredClone(document.boxes);
+    considerations = structuredClone(initialConsiderations);
+    considerationDrafts = {};
+    savedBoxIds = new Set((savedPageState?.boxes ?? document.boxes).map((box) => box.boxId));
+    const focusedBox = boxes.find((box) => box.boxId === initialSelectedBoxId);
+    if (focusedBox !== undefined) {
+      displaySettings.sidebarOpen = true;
+      if (selectedCategoryKeys !== null) setVisibleCategories([...new Set([...selectedCategoryKeys, ...(focusedBox.categoryIds.length > 0 ? focusedBox.categoryIds : ["__uncategorized__"])])]);
+    }
+    selectedBoxCandidates = initialSelectedBoxId !== null && boxes.some((box) => box.boxId === initialSelectedBoxId) ? [initialSelectedBoxId] : [];
     groups = structuredClone(document.groups);
     edges = structuredClone(document.edges);
     crossPageRelations = structuredClone(
@@ -592,18 +691,20 @@
       preventBrowserGesture,
       { capture: true, passive: false },
     );
-    onSaveHandle?.(save);
+    onSaveHandle?.(saveAllChanges);
   }
 
   // Konva nodes are external canvas objects; this effect only pushes Svelte state into them.
   $effect(() => {
-    boxes;
+    visibleBoxes;
     selectedBoxIds;
     sourceNode;
     categories;
     geometryEditable;
     imageSize;
     editorMode;
+    boxDisplayStyle.strokeWidth;
+    boxDisplayStyle.fillOpacity;
     syncBoxes();
   });
 
@@ -621,13 +722,14 @@
     selectedEdgeId;
     imageSize;
     editorMode;
+    scale;
     syncGraph();
   });
 
   // Cross-page Relation badges are a non-interactive canvas overlay for local box/group nodes.
   $effect(() => {
     crossPageRelations;
-    boxes;
+    visibleBoxes;
     groups;
     taskPageId;
     editorMode;
@@ -638,7 +740,7 @@
 
   // This effect is the component boundary notification for dirty state changes.
   $effect(() => {
-    onDirtyChange?.(dirty);
+    onDirtyChange?.(dirty || considerationDirty);
   });
 
   function initializeStage(): void {
@@ -678,8 +780,8 @@
     image.crossOrigin = "anonymous";
     image.onload = () => {
       imageSize = {
-        width: document.imageWidth ?? image.naturalWidth,
-        height: document.imageHeight ?? image.naturalHeight,
+        width: image.naturalWidth,
+        height: image.naturalHeight,
       };
       if (konva === null) return;
       imageNode = new konva.Image({
@@ -695,11 +797,13 @@
     };
     image.src = document.imageUrl;
     host.addEventListener("contextmenu", handleDomContextMenu);
+    host.addEventListener("click", handleDomClick, true);
     host.addEventListener("dblclick", handleDomDoubleClick);
     host.addEventListener("pointerdown", handleDomPointerDown);
     scrollHost.addEventListener("wheel", handleWheel, { passive: false });
     resizeObserver = new ResizeObserver(() => {
-      if (!fittedInitialImage) fitImageToViewport();
+      if (fitToViewport) fitImageToViewport();
+      else resizeStage();
     });
     resizeObserver.observe(scrollHost);
   }
@@ -707,7 +811,7 @@
   function syncBoxes(): void {
     // Svelte の box 状態を Konva Rect 群へ反映する。削除済み node の破棄と選択 transformer の更新もここで行う。
     if (annotationLayer === null || transformer === null) return;
-    const existingIds = new Set(boxes.map((box: AnnotationBox) => box.boxId));
+    const existingIds = visibleBoxIds;
     for (const [boxId, node] of boxNodes) {
       if (!existingIds.has(boxId)) {
         node.destroy();
@@ -716,13 +820,16 @@
     }
 
     const renderBoxes = buildAnnotationRenderBoxes({
-      boxes,
+      boxes: visibleBoxes,
       categories,
       imageSize,
       selectedBoxIds,
       selectedGroupMemberBoxIds,
       sourceBoxId: sourceNode?.nodeType === "box" ? sourceNode.boxId : null,
+      dimUnselected: editorMode === "graph",
       geometryEditable,
+      strokeWidth: boxDisplayStyle.strokeWidth,
+      fillOpacity: boxDisplayStyle.fillOpacity,
     });
     for (const { box, attrs } of renderBoxes) {
       let node = boxNodes.get(box.boxId);
@@ -736,15 +843,16 @@
         });
         node.on("click tap", (event: Konva.KonvaEventObject<MouseEvent>) => {
           if (event.type === "click" && event.evt.button !== 0) return;
+          if (event.evt.ctrlKey) return;
           handleBoxNodeClick(box.boxId, event.evt.shiftKey);
         });
         node.on("contextmenu", (event: Konva.KonvaEventObject<MouseEvent>) => {
           event.evt.preventDefault();
-          selectBoxForContextMenu(box.boxId, event.evt.shiftKey);
+          selectBoxForContextMenu(box.boxId, event.evt.shiftKey && !event.evt.ctrlKey);
           openContextMenu(
             event.evt.clientX,
             event.evt.clientY,
-            event.evt.shiftKey ? "alias" : "category",
+            event.evt.ctrlKey && event.evt.shiftKey ? "categories" : event.evt.shiftKey ? "alias" : "category",
           );
         });
         node.on("pointerenter", (event: Konva.KonvaEventObject<PointerEvent>) =>
@@ -849,8 +957,8 @@
         height: bounds.height,
         stroke: sourceGroup ? "#dc2626" : groupColor,
         fill: sourceGroup ? "rgba(220, 38, 38, 0.06)" : undefined,
-        dash: selected || sourceGroup ? [] : [8, 5],
-        strokeWidth: sourceGroup ? 5 : selected ? 4 : 3,
+        dash: selected || sourceGroup ? [] : [8 / scale, 5 / scale],
+        strokeWidth: (sourceGroup ? 6 : selected ? 5 : 4) / scale,
         visible: true,
         listening: true,
       });
@@ -874,8 +982,6 @@
       if (node === undefined) {
         node = new konva.Arrow({
           listening: true,
-          pointerLength: 10,
-          pointerWidth: 10,
           points: [0, 0, 1, 1],
         });
         node.on("click tap", () => selectEdge(edge.edgeId));
@@ -909,7 +1015,7 @@
         points: [source.x, source.y, target.x, target.y],
         stroke: edgeColor,
         fill: edgeColor,
-        strokeWidth: selectedEdgeId === edge.edgeId ? 4 : 2,
+        ...buildAnnotationEdgeRenderAttrs(scale, selectedEdgeId === edge.edgeId),
         visible: true,
         listening: true,
       });
@@ -927,7 +1033,7 @@
       y: number;
     }> = [];
 
-    for (const box of boxes) {
+    for (const box of visibleBoxes) {
       const count = localCrossPageRelationCounts.box.get(box.boxId);
       if (count === undefined) continue;
       const bounds = annotationBoxPixelRect(box, imageSize);
@@ -1024,7 +1130,7 @@
       text: null,
     };
     boxes = addEditorBox(currentEditorSnapshot(), box).boxes;
-    selectedBoxIds = [box.boxId];
+    selectedBoxCandidates = [box.boxId];
     markDirty();
   }
 
@@ -1068,24 +1174,12 @@
     if (delta === null) return false;
     event.preventDefault();
     event.stopPropagation();
-    const selectedIds = new Set(selectedBoxIds);
-    let changed = false;
-    boxes = boxes.map((box: AnnotationBox): AnnotationBox => {
-      if (!selectedIds.has(box.boxId)) return box;
-      const before = box.xyxyNormalized;
-      const after = moveBoxWithinImage(
-        before,
-        delta.x / imageSize.width,
-        delta.y / imageSize.height,
-      );
-      if (
-        after.every((value: number, index: number) => value === before[index])
-      )
-        return box;
-      changed = true;
-      return { ...box, xyxyNormalized: after };
+    const movedBoxes = moveSelectedBoxesWithinImage(boxes, selectedBoxIds, {
+      x: delta.x / imageSize.width,
+      y: delta.y / imageSize.height,
     });
-    if (!changed) return true;
+    if (movedBoxes === boxes) return true;
+    boxes = movedBoxes;
     markDirty();
     return true;
   }
@@ -1099,20 +1193,6 @@
     if (key === "ArrowUp") return { x: 0, y: -stepPx };
     if (key === "ArrowDown") return { x: 0, y: stepPx };
     return null;
-  }
-
-  function moveBoxWithinImage(
-    box: [number, number, number, number],
-    deltaX: number,
-    deltaY: number,
-  ): [number, number, number, number] {
-    // box の大きさを保ったまま移動し、左上座標が画像外へ出ないように clamp する。
-    const [x1, y1, x2, y2] = box;
-    const width = Math.max(0, x2 - x1);
-    const height = Math.max(0, y2 - y1);
-    const nextX1 = Math.min(1 - width, Math.max(0, x1 + deltaX));
-    const nextY1 = Math.min(1 - height, Math.max(0, y1 + deltaY));
-    return [nextX1, nextY1, nextX1 + width, nextY1 + height];
   }
 
   function isEditableEventTarget(target: EventTarget | null): boolean {
@@ -1149,7 +1229,7 @@
     selectedEdgeId = null;
     edgeEndpointEditMode = null;
     resetVlmCandidateState();
-    selectedBoxIds = additive
+    selectedBoxCandidates = additive
       ? selectedBoxIds.includes(boxId)
         ? selectedBoxIds.filter((id: string) => id !== boxId)
         : [...selectedBoxIds, boxId]
@@ -1170,7 +1250,7 @@
     selectedEdgeId = null;
     edgeEndpointEditMode = null;
     selectedGroupId = node.nodeType === "group" ? node.groupId : null;
-    selectedBoxIds = node.nodeType === "box" ? [node.boxId] : [];
+    selectedBoxCandidates = node.nodeType === "box" ? [node.boxId] : [];
     if (!graphEditable || sourceNode === null) return;
     const source = sourceNode;
     if (source === null || nodeKey(source) === nodeKey(node)) return;
@@ -1247,7 +1327,7 @@
     if (graphPanelTab !== "relations") sourceNode = null;
     resetVlmCandidateState();
     selectedGroupId = groupId;
-    selectedBoxIds = [];
+    selectedBoxCandidates = [];
     selectedMemberGroupIds = [];
     const group = groups.find(
       (item: AnnotationGraphGroup) => item.groupId === groupId,
@@ -1274,7 +1354,7 @@
     );
     if (edge !== undefined) {
       selectedRelationTypeIds = edge.relationTypeIds;
-      selectedBoxIds = [edge.source, edge.target]
+      selectedBoxCandidates = [edge.source, edge.target]
         .filter(
           (node): node is { nodeType: "box"; boxId: string } =>
             node.nodeType === "box",
@@ -1287,7 +1367,7 @@
         )
         .map((node) => node.groupId);
     } else {
-      selectedBoxIds = [];
+      selectedBoxCandidates = [];
       selectedMemberGroupIds = [];
     }
     selectedGroupId = null;
@@ -1313,13 +1393,11 @@
     );
   }
 
-  function isCategoryAppliedToSelection(categoryId: string): boolean {
-    return (
-      selectedBoxes.length > 0 &&
-      selectedBoxes.every((box: AnnotationBox) =>
-        box.categoryIds.includes(categoryId),
-      )
-    );
+  function toggleCategory(categoryId: string): void {
+    if (!editable || contextMenu?.mode !== "categories") return;
+    // メニューを開いた矩形を対象に保ち、カテゴリ変更で非表示になっても操作を続けられるようにする。
+    boxes = toggleBoxCategory(boxes, contextMenu.boxIds, categoryId);
+    markDirty();
   }
 
   function isAliasAppliedToSelection(
@@ -1327,8 +1405,8 @@
   ): boolean {
     const aliasCategoryIds = new Set(alias.categoryIds);
     return (
-      selectedBoxes.length > 0 &&
-      selectedBoxes.every((box: AnnotationBox) => {
+      contextMenuBoxes.length > 0 &&
+      contextMenuBoxes.every((box: AnnotationBox) => {
         const boxCategoryIds = new Set(box.categoryIds);
         return (
           boxCategoryIds.size === aliasCategoryIds.size &&
@@ -1342,17 +1420,31 @@
 
   function applyCategories(categoryIds: string[]): void {
     // 選択 box 群へ同じカテゴリ集合を適用し、変更全体を一つの editor history entry にする。
-    if (!editable || selectedBoxIds.length === 0) return;
+    const targetIds = contextMenu?.boxIds ?? selectedBoxIds;
+    if (!editable || targetIds.length === 0) return;
     const afterCategoryIds = [...new Set(categoryIds)].filter(
       (categoryId) => categoryId !== "",
     );
     if (afterCategoryIds.length === 0) return;
     boxes = boxes.map((box: AnnotationBox) =>
-      selectedBoxIds.includes(box.boxId)
+      targetIds.includes(box.boxId)
         ? { ...box, categoryIds: afterCategoryIds }
         : box,
     );
     contextMenu = null;
+    markDirty();
+  }
+
+  function updateBoxText(boxId: string, value: string): void {
+    if (!editable || selectedBoxIds.length !== 1 || selectedBoxIds[0] !== boxId)
+      return;
+    const box = boxes.find((candidate) => candidate.boxId === boxId);
+    if (box === undefined || (box.text ?? "") === value) return;
+    boxes = boxes.map((candidate) =>
+      candidate.boxId === boxId
+        ? { ...candidate, text: value === "" ? null : value }
+        : candidate,
+    );
     markDirty();
   }
 
@@ -1411,85 +1503,18 @@
     restoreEditorSnapshot(nextSnapshot);
     if (hoveredBox !== null && selectedBoxIds.includes(hoveredBox.boxId))
       hoveredBox = null;
-    selectedBoxIds = [];
+    selectedBoxCandidates = [];
     markDirty();
   }
 
-  async function save(): Promise<boolean> {
-    // readonly workflowやpreviewからは、shortcutや親component経由でも保存requestを開始しない。
-    if (!canEdit(workflowStatus, readonly)) return false;
-    if (conflictBlocked) return false;
-    // 応答待ちの保存と同じ編集なら Promise を共有し、後続編集があれば完了後に続けて保存する。
-    const activeSave = saveInFlight;
-    if (activeSave !== null) {
-      const saved = await activeSave;
-      if (saveInFlight === activeSave) saveInFlight = null;
-      if (!saved || !dirty) return saved;
-      return await save();
-    }
-    if (!dirty) return true;
-    if (saveUrl === null) return false;
-    const sentSnapshot = currentEditorSnapshot();
-    const payload: AnnotationSaveRequest = {
-      contractVersion: 2,
-      baseStateVersion: currentStateVersion,
-      baseScopeFingerprint: currentScopeFingerprint,
-      boxes: sentSnapshot.boxes,
-      groups: sentSnapshot.groups,
-      relations: sentSnapshot.relations,
-    };
-    const request = saveOnce(saveUrl, payload, sentSnapshot);
-    saveInFlight = request;
-    let saved: boolean;
-    try {
-      saved = await request;
-    } finally {
-      if (saveInFlight === request) saveInFlight = null;
-    }
-    if (!saved || !dirty) return saved;
-    return await save();
-  }
-
-  async function saveOnce(
-    currentSaveUrl: string,
-    payload: AnnotationSaveRequest,
+  async function applySavedState(
+    result: AnnotationSaveResponse,
     sentSnapshot: AnnotationEditorSnapshot,
-  ): Promise<boolean> {
-    // 保存開始時のsnapshotだけをbaselineにし、応答待ち中の追加編集を誤ってcleanにしない。
-    let response: Response;
-    try {
-      response = await fetch(currentSaveUrl, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-    } catch {
-      notice = messages.saveFailed;
-      return false;
-    }
-    if (response.status === 409) {
-      conflictBlocked = true;
-      notice = messages.conflict;
-      if (!conflictDialog.open) conflictDialog.showModal();
-      return false;
-    }
-    if (!response.ok) {
-      notice = messages.saveFailed;
-      return false;
-    }
-    let responseBody: unknown;
-    try {
-      responseBody = await response.json();
-    } catch {
-      notice = messages.saveFailed;
-      return false;
-    }
-    const result = parseAnnotationSaveResponse(responseBody);
-    if (result === null) {
-      notice = messages.saveFailed;
-      return false;
-    }
+  ): Promise<void> {
+    // 送信したsnapshotだけを保存済みとし、応答待ち中の追加編集を維持する。
     currentStateVersion = result.stateVersion;
+    savedBoxIds = new Set(sentSnapshot.boxes.map((box) => box.boxId));
+    considerations = considerations.filter((record) => savedBoxIds.has(record.boxId));
     currentScopeFingerprint = result.scopeFingerprint;
     if (history !== null) history = markEditorHistorySaved(history, sentSnapshot);
     dirty = history === null ? false : isEditorHistoryDirty(history);
@@ -1497,17 +1522,78 @@
       notice = messages.unchanged;
     } else {
       notice = null;
-      showSaveToast();
+      if (!considerationDirty) showSaveToast();
     }
-    if (!dirty && onSaveSuccess !== undefined) {
+    if (onSaveSuccess !== undefined) {
       finalizingSave = true;
       try {
-        await onSaveSuccess();
+        await onSaveSuccess(result, dirty);
       } finally {
         finalizingSave = false;
       }
     }
-    return true;
+  }
+
+  function updateConsiderationDraft(boxId: string, memo: string | null): void {
+    if (!considerationEditable || considerationSaveStatus === "loading") return;
+    const next = { ...considerationDrafts, [boxId]: memo };
+    if (memo === (considerations.find((record) => record.boxId === boxId)?.memo ?? null)) delete next[boxId];
+    considerationDrafts = next;
+    considerationError = null;
+    considerationSaveStatus = "idle";
+  }
+
+  function saveAllChanges(): Promise<boolean> {
+    if (readonly || conflictBlocked) return Promise.resolve(false);
+    if (pendingSaveAll !== null) return pendingSaveAll;
+    pendingSaveAll = persistAllChanges().finally(() => { pendingSaveAll = null; });
+    return pendingSaveAll;
+  }
+
+  async function persistAllChanges(): Promise<boolean> {
+    considerationSaveStatus = "loading";
+    considerationError = null;
+    let completed = false;
+    let wroteConsideration = false;
+    try {
+      while (true) {
+        // 新規矩形も先に注釈として保存する。完了済みタスクでは検討情報だけを更新する。
+        if (dirty && !await save()) return false;
+        const pending = Object.entries(considerationDrafts).find(([boxId]) => boxes.some((box) => box.boxId === boxId));
+        if (pending === undefined) break;
+        const [boxId, memo] = pending;
+        if (!considerationEditable || taskId === undefined || taskPageId === undefined || !savedBoxIds.has(boxId)) throw new Error(messages.considerationBoxMissing);
+        const current = considerations.find((record) => record.boxId === boxId);
+        let response: Response;
+        let body: unknown;
+        try {
+          response = await fetch(resolve("/api/tasks/[taskId]/pages/[taskPageId]/boxes/[boxId]/consideration", { taskId, taskPageId, boxId }), {
+            method: "PUT", headers: { "content-type": "application/json" },
+            body: JSON.stringify({ memo, baseFingerprint: current?.fingerprint ?? emptyConsiderationFingerprint }),
+          });
+          body = await response.json();
+        } catch {
+          throw new Error(messages.considerationSaveFailed);
+        }
+        if (!response.ok) throw new Error(parseAnnotationSaveError(body) ?? messages.considerationSaveFailed);
+        const result = parseConsiderationResponse(body, boxId);
+        if (result === null) throw new Error(messages.considerationSaveFailed);
+        considerations = considerations.filter((record) => record.boxId !== boxId);
+        if (result.consideration !== null) considerations = [...considerations, result.consideration];
+        const next = { ...considerationDrafts };
+        if (next[boxId] === memo) delete next[boxId];
+        considerationDrafts = next;
+        wroteConsideration = true;
+      }
+      completed = true;
+      if (wroteConsideration) showSaveToast();
+      return true;
+    } catch (caught) {
+      considerationError = caught instanceof Error && caught.message !== "" ? caught.message : messages.considerationSaveFailed;
+      return false;
+    } finally {
+      considerationSaveStatus = completed ? "success" : "error";
+    }
   }
 
   function currentEditorSnapshot(): AnnotationEditorSnapshot {
@@ -1600,12 +1686,25 @@
       event.target.closest("dialog[open]") !== null
     )
       return;
+    if (contextMenu !== null && event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      contextMenu = null;
+      return;
+    }
     const isPrimarySave =
       (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s";
     if (isPrimarySave) {
       event.preventDefault();
       event.stopPropagation();
+      void saveAllChanges();
+      return;
     }
+    if (
+      event.target instanceof Node &&
+      contextMenuElement?.contains(event.target)
+    )
+      return;
     if (
       (event.key === "Backspace" || event.key === "Delete") &&
       editorMode === "graph" &&
@@ -1624,6 +1723,7 @@
       ctrlKey: event.ctrlKey,
       metaKey: event.metaKey,
       shiftKey: event.shiftKey,
+      altKey: event.altKey,
       targetTagName:
         event.target instanceof HTMLElement ? event.target.tagName : null,
       targetIsContentEditable:
@@ -1638,7 +1738,11 @@
     if (command === null) return;
     event.preventDefault();
     event.stopPropagation();
-    if (command.code === "annotation.save") void save();
+    if (command.code === "category.toggleAllVisibility") {
+      if (!event.repeat) setVisibleCategories(allCategoriesSelected ? [] : null);
+      return;
+    }
+    if (command.code === "annotation.save") void saveAllChanges();
     if (command.code === "annotation.undo") undo();
     if (command.code === "annotation.redo") redo();
     if (command.code === "box.copySelectedTemplate") copySelectedTemplate();
@@ -1688,7 +1792,7 @@
     if (rangeStart === null) return;
     const point = normalizedPointer();
     if (point !== null)
-      selectedBoxIds = retrieveBoxesIntersectingRange(boxes, {
+      selectedBoxCandidates = retrieveBoxesIntersectingRange(visibleBoxes, {
         x1: rangeStart.x,
         y1: rangeStart.y,
         x2: point.x,
@@ -1736,28 +1840,26 @@
     const imageX =
       (scrollHost.scrollLeft + pointerX - horizontalMargin()) / scale;
     const imageY = (scrollHost.scrollTop + pointerY - verticalMargin()) / scale;
+    fitToViewport = false;
     setScale(nextScale);
     scrollHost.scrollLeft = imageX * scale + horizontalMargin() - pointerX;
     scrollHost.scrollTop = imageY * scale + verticalMargin() - pointerY;
   }
 
   function fitImageToViewport(): void {
-    // 初回表示では画像全体が scroll host に収まる scale と margin にして、左上から見えるようにする。
-    if (
-      scrollHost === undefined ||
-      imageSize.width <= 0 ||
-      imageSize.height <= 0
-    )
-      return;
-    const nextScale = Math.min(
-      1,
-      scrollHost.clientWidth / imageSize.width,
-      scrollHost.clientHeight / imageSize.height,
+    // 実画像の読み込みと表示領域の確定を待ち、各辺の小さな固定余白を残して全体を収める。
+    if (scrollHost === undefined || imageNode === null) return;
+    const nextScale = imageScaleToFit(
+      imageSize,
+      { width: scrollHost.clientWidth, height: scrollHost.clientHeight },
+      fitViewportMargin,
     );
-    setScale(Number.isFinite(nextScale) && nextScale > 0 ? nextScale : 1);
-    scrollHost.scrollLeft = horizontalMargin();
-    scrollHost.scrollTop = verticalMargin();
-    fittedInitialImage = true;
+    if (nextScale === null) return;
+    minimumScale = Math.min(0.4, nextScale);
+    fitToViewport = true;
+    setScale(nextScale);
+    scrollHost.scrollLeft = 0;
+    scrollHost.scrollTop = 0;
   }
 
   function handleWindowWheel(event: WheelEvent): void {
@@ -1819,28 +1921,41 @@
   }
 
   function horizontalMargin(): number {
-    return imageSize.width * scale * viewportMarginRatio;
+    return Math.max(
+      fitToViewport ? fitViewportMargin : imageSize.width * scale * panMarginRatio,
+      (scrollHost.clientWidth - imageSize.width * scale) / 2,
+    );
   }
 
   function verticalMargin(): number {
-    return imageSize.height * scale * viewportMarginRatio;
+    return Math.max(
+      fitToViewport ? fitViewportMargin : imageSize.height * scale * panMarginRatio,
+      (scrollHost.clientHeight - imageSize.height * scale) / 2,
+    );
   }
 
-  function handleDomContextMenu(event: MouseEvent): void {
+  function handleDomClick(event: MouseEvent): void {
+    // Konvaのclickはmouseup中に発生するため、後続のDOM clickでメニューが閉じないようここで処理する。
+    if (event.button === 0 && event.ctrlKey && handleDomContextMenu(event))
+      event.stopPropagation();
+  }
+
+  function handleDomContextMenu(event: MouseEvent): boolean {
     // DOM の右クリック位置を Konva pointer に同期し、hit した box のカテゴリ menu を開く。
     event.preventDefault();
     stage?.setPointersPositions(event);
     const pointer = stage?.getPointerPosition();
-    if (pointer === undefined || pointer === null || stage === null) return;
+    if (pointer === undefined || pointer === null || stage === null) return false;
     const hitNode = stage.getIntersection(pointer);
     const hitBoxId = retrieveBoxIdByNode(hitNode);
-    if (hitBoxId === null) return;
-    selectBoxForContextMenu(hitBoxId, event.shiftKey);
+    if (hitBoxId === null) return false;
+    selectBoxForContextMenu(hitBoxId, event.shiftKey && !event.ctrlKey);
     openContextMenu(
       event.clientX,
       event.clientY,
-      event.shiftKey ? "alias" : "category",
+      event.ctrlKey && event.shiftKey ? "categories" : event.shiftKey ? "alias" : "category",
     );
+    return true;
   }
 
   function handleDomDoubleClick(event: MouseEvent): void {
@@ -1887,8 +2002,7 @@
   }
 
   function categoryNames(box: AnnotationBox): string {
-    // side panel の表示用に category id を名前へ変換する。複数カテゴリは複合扱いにまとめる。
-    if (box.categoryIds.length > 1) return messages.complex;
+    // カテゴリIDを表示名へ変換し、未登録のIDはそのまま表示する。
     const names = box.categoryIds.map(
       (categoryId: string) =>
         categories.find(
@@ -1909,7 +2023,7 @@
   function boxListBackground(box: AnnotationBox): string {
     const category = firstBoxCategory(box);
     return colorWithAlpha(
-      category?.colorBackground ?? category?.colorMain ?? "#64748b",
+      category?.colorMain ?? "#64748b",
       0.12,
     );
   }
@@ -1930,128 +2044,6 @@
     const positionX = -x1 * imageSize.width * previewScale;
     const positionY = -y1 * imageSize.height * previewScale;
     return `width: ${cropWidth}px; height: ${cropHeight}px; background-image: url(${JSON.stringify(document.imageUrl)}); background-size: ${backgroundWidth}px ${backgroundHeight}px; background-position: ${positionX}px ${positionY}px;`;
-  }
-
-  function buildCategoryCountSummary(
-    sourceBoxes: AnnotationBox[],
-  ): BoxCategoryCount[] {
-    // box 一覧からカテゴリ別件数を集計し、件数が多い順に summary 表示へ渡す。
-    const counts: BoxCategoryCount[] = [];
-    for (const box of sourceBoxes) {
-      const item = categoryCountItem(box);
-      const current = counts.find(
-        (count: BoxCategoryCount) => count.key === item.key,
-      );
-      if (current === undefined) {
-        counts.push(item);
-        continue;
-      }
-      current.count += 1;
-    }
-    return counts.sort(
-      (left: BoxCategoryCount, right: BoxCategoryCount) =>
-        right.count - left.count || left.name.localeCompare(right.name),
-    );
-  }
-
-  function categoryCountItem(box: AnnotationBox): BoxCategoryCount {
-    // box のカテゴリ状態を、summary 集計で使う key、表示名、色の単位へ変換する。
-    if (box.categoryIds.length === 0)
-      return {
-        key: "__uncategorized__",
-        name: messages.uncategorized,
-        count: 1,
-        color: "#64748b",
-      };
-    if (box.categoryIds.length > 1)
-      return {
-        key: "__complex__",
-        name: messages.complex,
-        count: 1,
-        color: "#64748b",
-      };
-    const categoryId = box.categoryIds[0];
-    const category = categories.find(
-      (item: AnnotationCategory) => item.id === categoryId,
-    );
-    return {
-      key: categoryId,
-      name: category?.name ?? categoryId,
-      count: 1,
-      color: category?.colorMain ?? "#64748b",
-    };
-  }
-
-  function buildRelationTypeCountSummary(
-    sourceEdges: AnnotationGraphEdge[],
-  ): GraphTypeCount[] {
-    // edge 群を relation type ごとに数え、定義済み type の表示名と色を付けて並べる。
-    const counts: Array<{ id: string; count: number }> = [];
-    for (const edge of sourceEdges) {
-      for (const relationTypeId of edge.relationTypeIds) {
-        const current = counts.find(
-          (count: { id: string; count: number }) => count.id === relationTypeId,
-        );
-        if (current === undefined) {
-          counts.push({ id: relationTypeId, count: 1 });
-          continue;
-        }
-        current.count += 1;
-      }
-    }
-    return relationTypes
-      .map((type: AnnotationRelationType): GraphTypeCount | null => {
-        const count =
-          counts.find(
-            (item: { id: string; count: number }) => item.id === type.id,
-          )?.count ?? 0;
-        return count === 0
-          ? null
-          : { key: type.id, name: type.name, count, color: type.colorMain };
-      })
-      .filter(
-        (item: GraphTypeCount | null): item is GraphTypeCount => item !== null,
-      )
-      .sort(
-        (left: GraphTypeCount, right: GraphTypeCount) =>
-          right.count - left.count || left.name.localeCompare(right.name),
-      );
-  }
-
-  function buildGroupTypeCountSummary(
-    sourceGroups: AnnotationGraphGroup[],
-  ): GraphTypeCount[] {
-    // group 群を group type ごとに数え、定義済み type の表示名と色を付けて並べる。
-    const counts: Array<{ id: string; count: number }> = [];
-    for (const group of sourceGroups) {
-      for (const groupTypeId of group.groupTypeIds) {
-        const current = counts.find(
-          (count: { id: string; count: number }) => count.id === groupTypeId,
-        );
-        if (current === undefined) {
-          counts.push({ id: groupTypeId, count: 1 });
-          continue;
-        }
-        current.count += 1;
-      }
-    }
-    return groupTypes
-      .map((type: AnnotationGroupType): GraphTypeCount | null => {
-        const count =
-          counts.find(
-            (item: { id: string; count: number }) => item.id === type.id,
-          )?.count ?? 0;
-        return count === 0
-          ? null
-          : { key: type.id, name: type.name, count, color: type.colorMain };
-      })
-      .filter(
-        (item: GraphTypeCount | null): item is GraphTypeCount => item !== null,
-      )
-      .sort(
-        (left: GraphTypeCount, right: GraphTypeCount) =>
-          right.count - left.count || left.name.localeCompare(right.name),
-      );
   }
 
   function categoryCountBackground(item: { color: string }): string {
@@ -2110,59 +2102,26 @@
     );
   }
 
-  function matchesBoxCategoryFilter(box: AnnotationBox): boolean {
-    // box 一覧の category filter を評価する。未分類と通常カテゴリを同じ関数で扱う。
-    if (boxCategoryFilter === "all") return true;
-    if (boxCategoryFilter === "uncategorized")
-      return box.categoryIds.length === 0;
-    if (boxCategoryFilter === "complex") return box.categoryIds.length > 1;
-    return box.categoryIds.includes(boxCategoryFilter);
-  }
-
-  function applyCategorySummaryFilter(key: string): void {
-    const filter = categorySummaryFilterValue(key);
-    boxCategoryFilter = boxCategoryFilter === filter ? "all" : filter;
-  }
-
-  function categorySummaryFilterValue(key: string): string {
-    return (
-      key === "__uncategorized__"
-        ? "uncategorized"
-        : key === "__complex__"
-          ? "complex"
-          : key
+  function toggleCategoryVisibility(key: string): void {
+    const selected =
+      selectedCategoryKeys ?? categoryCountSummary.map((item) => item.key);
+    setVisibleCategories(
+      selected.includes(key)
+        ? selected.filter((id) => id !== key)
+        : [...selected, key],
     );
   }
 
-  function isCategorySummaryFilterActive(key: string): boolean {
-    return boxCategoryFilter === categorySummaryFilterValue(key);
+  function setVisibleCategories(keys: string[] | null): void {
+    displaySettings.selectedCategoryKeys = keys;
+    clearSelection();
+    contextMenu = null;
+    hoveredBox = null;
+    hoveredGraphElement = null;
   }
 
-  function sortedBoxes(sourceBoxes: AnnotationBox[]): AnnotationBox[] {
-    if (boxSortOrder === "document") return sourceBoxes;
-    return [...sourceBoxes].sort((left: AnnotationBox, right: AnnotationBox) =>
-      compareBoxes(left, right),
-    );
-  }
-
-  function compareBoxes(left: AnnotationBox, right: AnnotationBox): number {
-    // 選択中の sort mode に応じて、面積または座標順の比較結果を返す。
-    if (boxSortOrder === "area_asc") return boxArea(left) - boxArea(right);
-    if (boxSortOrder === "area_desc") return boxArea(right) - boxArea(left);
-    const coordinateComparison = compareBoxCoordinates(left, right);
-    return boxSortOrder === "coordinate_desc"
-      ? -coordinateComparison
-      : coordinateComparison;
-  }
-
-  function compareBoxCoordinates(
-    left: AnnotationBox,
-    right: AnnotationBox,
-  ): number {
-    // 読み順に近い表示にするため、まず y 座標、同じ高さなら x 座標で比較する。
-    const [leftX, leftY] = left.xyxyNormalized;
-    const [rightX, rightY] = right.xyxyNormalized;
-    return leftY - rightY || leftX - rightX;
+  function isCategoryVisible(key: string): boolean {
+    return selectedCategoryKeys === null || selectedCategoryKeys.includes(key);
   }
 
   function boxSizeText(box: AnnotationBox): string {
@@ -2190,7 +2149,7 @@
   function openContextMenu(
     x: number,
     y: number,
-    mode: "category" | "alias",
+    mode: CategoryMenuMode,
   ): void {
     if (!editable || selectedBoxIds.length === 0) return;
     // 長いmenuも全体をviewport内へ収め、内部scrollで末尾まで操作できる位置にする。
@@ -2220,10 +2179,15 @@
         ),
       ),
       mode,
+      boxIds: [...selectedBoxIds],
     };
+    if (mode === "categories") {
+      void tick().then(() => contextMenuElement?.querySelector<HTMLButtonElement>("button")?.focus());
+    }
   }
 
-  function closeContextMenu(): void {
+  function closeContextMenu(event: MouseEvent): void {
+    if (event.target instanceof Node && contextMenuElement?.contains(event.target)) return;
     contextMenu = null;
   }
 
@@ -2255,7 +2219,7 @@
       item.edgeId === selectedEdgeId ? nextEdge : item,
     );
     selectedEdgeId = nextEdge.edgeId;
-    selectedBoxIds = [nextEdge.source, nextEdge.target]
+    selectedBoxCandidates = [nextEdge.source, nextEdge.target]
       .filter(
         (item): item is { nodeType: "box"; boxId: string } =>
           item.nodeType === "box",
@@ -2507,8 +2471,14 @@
     markDirty();
   }
 
-  function localNodeForCrossPageRelation(relation: AnnotationRelation): AnnotationNodeRef | null {
-    return [relation.source, relation.target].find((node) => node.taskPageId === taskPageId) ?? null;
+  function localNodeForCrossPageRelation(
+    relation: AnnotationRelation,
+  ): AnnotationNodeRef | null {
+    return (
+      [relation.source, relation.target].find(
+        (node) => node.taskPageId === taskPageId,
+      ) ?? null
+    );
   }
 
   function nodeRefKey(node: AnnotationNodeRef): string {
@@ -2537,28 +2507,38 @@
 
   function relationNodePreview(node: AnnotationNodeRef): AnnotationNodePreview | null {
     if (node.taskPageId !== taskPageId) {
-      return currentRemoteNodeSummaries.find(
-        (item) => nodeRefKey(item.node) === nodeRefKey(node),
-      )?.preview ?? null;
+      return (
+        currentRemoteNodeSummaries.find(
+          (item) => nodeRefKey(item.node) === nodeRefKey(node),
+        )?.preview ?? null
+      );
     }
-    const box = node.nodeType === "box"
-      ? boxes.find((item) => item.boxId === node.nodeId)
-      : undefined;
-    const groupBounds = node.nodeType === "group"
-      ? localGroupPreviewBounds.get(node.nodeId)
-      : undefined;
-    const xyxyNormalized = box?.xyxyNormalized ?? (groupBounds === undefined ? null : [
-      groupBounds.x,
-      groupBounds.y,
-      groupBounds.x + groupBounds.width,
-      groupBounds.y + groupBounds.height,
-    ] satisfies AnnotationBox["xyxyNormalized"]);
-    return xyxyNormalized === null ? null : {
-      imageUrl: document.imageUrl,
-      imageWidth: document.imageWidth,
-      imageHeight: document.imageHeight,
-      xyxyNormalized,
-    };
+    const box =
+      node.nodeType === "box"
+        ? boxes.find((item) => item.boxId === node.nodeId)
+        : undefined;
+    const groupBounds =
+      node.nodeType === "group"
+        ? localGroupPreviewBounds.get(node.nodeId)
+        : undefined;
+    const xyxyNormalized =
+      box?.xyxyNormalized ??
+      (groupBounds === undefined
+        ? null
+        : ([
+            groupBounds.x,
+            groupBounds.y,
+            groupBounds.x + groupBounds.width,
+            groupBounds.y + groupBounds.height,
+          ] satisfies AnnotationBox["xyxyNormalized"]));
+    return xyxyNormalized === null
+      ? null
+      : {
+          imageUrl: document.imageUrl,
+          imageWidth: document.imageWidth,
+          imageHeight: document.imageHeight,
+          xyxyNormalized,
+        };
   }
 
   function applyVlmEdgeTypeCandidate(
@@ -2757,7 +2737,7 @@
       (member, index) => ({ ...member, memberOrder: index }),
     );
     updateGroupMembers(targetGroupId, nextMembers);
-    selectedBoxIds = [];
+    selectedBoxCandidates = [];
     selectedMemberGroupIds = [];
   }
 
@@ -2942,7 +2922,7 @@
 
   function clearSelection(): void {
     // Escape などで box、group、edge、source、context menu の選択状態をまとめて初期化する。
-    selectedBoxIds = [];
+    selectedBoxCandidates = [];
     selectedGroupId = null;
     selectedMemberGroupIds = [];
     selectedEdgeId = null;
@@ -2988,7 +2968,7 @@
 </script>
 
 <div class="editor-shell">
-  <div class="canvas-row">
+  <div class="canvas-row" class:sidebar-closed={!displaySettings.sidebarOpen}>
     <div class="scroll-host" {@attach attachScrollHost}>
       <div
         class="stage-host"
@@ -3009,7 +2989,7 @@
         >
           <strong>{categoryNames(hoveredBoxRecord)}</strong>
           {#if hoveredBoxRecord.text !== null && hoveredBoxRecord.text.trim() !== ""}
-            <span>{messages.text}: {hoveredBoxRecord.text}</span>
+            <span class="hover-card-text">{messages.text}: {hoveredBoxRecord.text}</span>
           {/if}
           {#if hoveredBoxCrossPageRelationCount > 0}
             <span
@@ -3038,22 +3018,27 @@
       {#if contextMenu !== null}
         <div
           class="context-menu"
-          role="menu"
+          bind:this={contextMenuElement}
+          role={contextMenu.mode === "categories" ? "group" : "menu"}
+          aria-label={messages.category}
           style:left={`${contextMenu.x}px`}
           style:top={`${contextMenu.y}px`}
         >
-          {#if contextMenu.mode === "category"}
+          {#if contextMenu.mode !== "alias"}
             {#each categories.filter((category: AnnotationCategory) => category.isSelectable) as category (category.id)}
+              {@const selection = boxCategorySelectionState(contextMenuBoxes, category.id)}
               <button
                 type="button"
                 class="category-option"
                 style:--option-color={category.colorMain}
-                style:--option-background={category.colorBackground}
-                aria-pressed={isCategoryAppliedToSelection(category.id)}
-                onclick={() => applyCategory(category.id)}
+                style:--option-background={colorWithAlpha(category.colorMain, 0.1)}
+                aria-pressed={selection === "some" ? "mixed" : selection === "all"}
+                onclick={() => contextMenu?.mode === "categories"
+                  ? toggleCategory(category.id)
+                  : applyCategory(category.id)}
               >
-                {#if isCategoryAppliedToSelection(category.id)}
-                  <span class="category-swatch" aria-hidden="true"></span>
+                {#if selection !== "none"}
+                  <span class="category-swatch" class:mixed={selection === "some"} aria-hidden="true"></span>
                 {:else}
                   <span aria-hidden="true"></span>
                 {/if}
@@ -3084,11 +3069,35 @@
         </div>
       {/if}
     </div>
-    <aside class="side-panel">
+    <aside id={sidebarId} class="side-panel" hidden={!displaySettings.sidebarOpen}>
+      {#snippet boxTextEditor()}
+        {#each selectedBoxes.length === 1 ? selectedBoxes : [] as box (box.boxId)}
+          <label class="field box-text-editor">
+            <span>{messages.text}</span>
+            <textarea
+              rows="4"
+              value={box.text ?? ""}
+              readonly={!editable}
+              oninput={(event) => updateBoxText(box.boxId, event.currentTarget.value)}
+            ></textarea>
+          </label>
+          {#if considerationEditable}
+            <BoxConsiderationEditor
+              memo={Object.hasOwn(considerationDrafts, box.boxId) ? considerationDrafts[box.boxId] : considerations.find((record) => record.boxId === box.boxId)?.memo ?? null}
+              consideration={considerations.find((record) => record.boxId === box.boxId) ?? null}
+              {messages}
+              disabled={considerationSaveStatus === "loading"}
+              onChange={(memo) => updateConsiderationDraft(box.boxId, memo)}
+            />
+          {/if}
+        {/each}
+      {/snippet}
       {#if sidebarControls}
         <section class="sidebar-controls">
-          {@render sidebarControls()}
+          {@render sidebarControls(boxTextEditor)}
         </section>
+      {:else}
+        {@render boxTextEditor()}
       {/if}
       <section class="mode-panel" aria-label={messages.annotationToolbar}>
         <div
@@ -3109,6 +3118,26 @@
           >
         </div>
       </section>
+
+      <details class="display-settings">
+        <summary>{messages.annotationDisplaySettings}</summary>
+        <label class="display-setting">
+          <span>{messages.boxStrokeWidth}</span>
+          <span class="display-setting-value" aria-hidden="true">{boxDisplayStyle.strokeWidth}px</span>
+          <input type="range" min="0.5" max="8" step="0.5"
+            aria-label={messages.boxStrokeWidth}
+            aria-valuetext={`${boxDisplayStyle.strokeWidth}px`}
+            bind:value={boxDisplayStyle.strokeWidth} />
+        </label>
+        <label class="display-setting">
+          <span>{messages.boxFillOpacity}</span>
+          <span class="display-setting-value" aria-hidden="true">{Math.round(boxDisplayStyle.fillOpacity * 100)}%</span>
+          <input type="range" min="0" max="1" step="0.01"
+            aria-label={messages.boxFillOpacity}
+            aria-valuetext={`${Math.round(boxDisplayStyle.fillOpacity * 100)}%`}
+            bind:value={boxDisplayStyle.fillOpacity} />
+        </label>
+      </details>
 
       {#if editorMode === "graph"}
         <section class="graph-panel">
@@ -3712,17 +3741,36 @@
           class="category-summary category-filter-summary"
           aria-label={messages.categorySummary}
         >
-          <h3>{messages.categorySummary}</h3>
+          <div class="category-summary-header">
+            <h3>{messages.categorySummary}</h3>
+            <div class="category-selection-actions">
+              <button
+                type="button"
+                disabled={allCategoriesSelected}
+                onclick={() => setVisibleCategories(null)}
+                >{messages.selectAllCategories}</button
+              >
+              <button
+                type="button"
+                disabled={noCategoriesSelected}
+                onclick={() => setVisibleCategories([])}
+                >{messages.deselectAllCategories}</button
+              >
+            </div>
+          </div>
           <ul>
             {#each categoryCountSummary as item (item.key)}
               <li>
                 <button
                   type="button"
-                  aria-pressed={isCategorySummaryFilterActive(item.key)}
-                  onclick={() => applyCategorySummaryFilter(item.key)}
+                  aria-pressed={isCategoryVisible(item.key)}
+                  onclick={() => toggleCategoryVisibility(item.key)}
                   style:--summary-color={item.color}
                   style:--summary-bg={categoryCountBackground(item)}
                 >
+                  <span class="category-selection-mark" aria-hidden="true"
+                    >{isCategoryVisible(item.key) ? "✓" : ""}</span
+                  >
                   <span>{item.name}</span>
                   <strong>{item.count}</strong>
                 </button>
@@ -3743,17 +3791,6 @@
             : messages.showBoxPreviews}
         </button>
         <label>
-          <span>{messages.category}</span>
-          <select bind:value={boxCategoryFilter}>
-            <option value="all">{messages.allCategories}</option>
-            <option value="uncategorized">{messages.uncategorized}</option>
-            <option value="complex">{messages.complex}</option>
-            {#each categories as category (category.id)}
-              <option value={category.id}>{category.name}</option>
-            {/each}
-          </select>
-        </label>
-        <label>
           <span>{messages.order}</span>
           <select bind:value={boxSortOrder}>
             <option value="document">{messages.documentOrder}</option>
@@ -3772,7 +3809,7 @@
         class={["box-list", !showBoxPreviews && "preview-disabled"]}
         aria-label={messages.annotationBoxes}
       >
-        {#each filteredBoxes as box (box.boxId)}
+        {#each visibleBoxes as box (box.boxId)}
           <li
             class:selected={selectedBoxIds.includes(box.boxId)}
             class:group-member={selectedGroupMemberBoxIds.includes(box.boxId)}
@@ -3800,7 +3837,7 @@
                 </span>
               {/if}
               <span class="box-details">
-                <span>{categoryNames(box)}</span>
+                <span>{box.categoryIds.length > 1 ? messages.complex : categoryNames(box)}</span>
                 {#if box.text !== null}
                   <span class="box-text">{box.text}</span>
                 {/if}
@@ -3817,10 +3854,14 @@
   </div>
   <AnnotationToolbar
     {scale}
-    dirty={dirty && !conflictBlocked}
+    dirty={(dirty || considerationDirty) && !conflictBlocked}
     {editable}
-    {notice}
+    canSave={(editable || considerationEditable) && considerationSaveStatus !== "loading"}
+    notice={considerationError ?? notice}
     {messages}
+    {sidebarId}
+    sidebarOpen={displaySettings.sidebarOpen}
+    onToggleSidebar={() => (displaySettings.sidebarOpen = !displaySettings.sidebarOpen)}
     onZoomOut={() => setScaleAroundViewportCenter(scale / 1.25)}
     onZoomIn={() => setScaleAroundViewportCenter(scale * 1.25)}
     onFit={fitImageToViewport}
@@ -3830,7 +3871,7 @@
     showSave={saveUrl !== null}
     onUndo={undo}
     onRedo={redo}
-    onSave={() => void save()}
+    onSave={() => void saveAllChanges()}
   />
 </div>
 
@@ -3915,8 +3956,8 @@
   .editor-shell {
     display: grid;
     grid-template-rows: minmax(0, 1fr) auto;
-    height: 100dvh;
-    min-height: 100vh;
+    height: var(--annotation-editor-height, 100dvh);
+    min-height: 0;
     min-width: 0;
   }
   .save-toast {
@@ -3946,6 +3987,10 @@
     min-height: 0;
     min-width: 0;
   }
+  .canvas-row.sidebar-closed {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+  }
   .scroll-host {
     position: relative;
     min-height: 0;
@@ -3972,8 +4017,12 @@
     box-shadow: 0 8px 24px rgba(15, 23, 42, 0.22);
     pointer-events: none;
   }
+  .hover-card strong,
   .hover-card span {
     overflow-wrap: anywhere;
+  }
+  .hover-card-text {
+    white-space: pre-wrap;
   }
   .context-menu {
     position: fixed;
@@ -4004,7 +4053,11 @@
     align-items: center;
     gap: 8px;
   }
-  .context-menu .category-option[aria-pressed="true"] {
+  .context-menu button span {
+    overflow-wrap: anywhere;
+  }
+  .context-menu .category-option[aria-pressed="true"],
+  .context-menu .category-option[aria-pressed="mixed"] {
     border-color: var(--option-color);
     background: var(--option-background);
   }
@@ -4016,6 +4069,13 @@
   }
   .category-swatch {
     background: var(--option-color);
+  }
+  .category-swatch.mixed {
+    background: repeating-linear-gradient(
+      135deg,
+      var(--option-color) 0 4px,
+      transparent 4px 8px
+    );
   }
   .alias-swatches {
     display: flex;
@@ -4034,6 +4094,31 @@
     border-left: 1px solid #d8dee8;
     background: #ffffff;
     padding: 12px;
+  }
+  .display-settings {
+    margin-bottom: 14px;
+    border-bottom: 1px solid #d8dee8;
+    padding-bottom: 12px;
+  }
+  .display-settings summary {
+    cursor: pointer;
+    font-weight: 600;
+  }
+  .display-setting {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 4px 8px;
+    margin-top: 12px;
+  }
+  .display-setting input {
+    grid-column: 1 / -1;
+    width: 100%;
+    margin: 0;
+    accent-color: #0f766e;
+  }
+  .display-setting-value {
+    font-variant-numeric: tabular-nums;
   }
   .side-panel section,
   .side-panel label,
@@ -4091,6 +4176,15 @@
     border-radius: 6px;
     background: #fef9c3;
     padding: 8px;
+  }
+  .box-text-editor {
+    display: grid;
+    gap: 4px;
+  }
+  .box-text-editor textarea {
+    min-height: 6em;
+    resize: vertical;
+    line-height: 1.5;
   }
   .side-panel button,
   .side-panel select,
@@ -4541,8 +4635,23 @@
     background: transparent;
     padding: 0;
   }
-  .category-filter-summary li button[aria-pressed="true"] {
-    box-shadow: 0 0 0 2px #111827;
+  .category-summary-header,
+  .category-selection-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+  .category-summary-header {
+    justify-content: space-between;
+  }
+  .category-selection-actions button {
+    padding: 4px 6px;
+    font-size: 0.75rem;
+  }
+  .category-summary .category-selection-mark {
+    flex: 0 0 1em;
+    font-weight: 700;
   }
   .category-filter-summary li button:focus-visible {
     outline: 3px solid #2563eb;

@@ -2,7 +2,7 @@
 #   mkdir -p data/annotation-imports data/docker
 # To use a private dataset instead:
 #   mkdir -p data/datasets && HANSHIRU_DATASETS_DIR=./data/datasets docker compose up
-# In the import source screen, use /imports/annotations as the directory path.
+# Set /imports/annotations as the annotation root; each immediate subdirectory is a source.
 # For a fresh database, initialize categories and an administrator after startup:
 #   docker compose exec app bun run db:seed:categories
 #   docker compose exec app bun run admin:create -- --login-id admin --display-name 管理者 --password '<password>'
@@ -22,7 +22,8 @@ services:
         exec bun run dev -- --host 0.0.0.0 --port 3000
     environment:
       DATABASE_URL: /app/data/hanshiru.sqlite
-      HANSHIRU_DATASET_ROOT: /datasets
+      HANSHIRU_IMAGE_ROOT: /datasets/images
+      HANSHIRU_BASE_PATH: ${HANSHIRU_BASE_PATH:-}
       DB_MIGRATION_BACKUP: "1"
       NODE_ENV: development
       VLM_RELATION_API_KEY: ${VLM_RELATION_API_KEY:-}

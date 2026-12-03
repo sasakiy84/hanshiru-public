@@ -2,7 +2,7 @@ import { mkdirSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { Database } from "bun:sqlite";
 
-export const APP_SCHEMA_VERSION = 6;
+export const APP_SCHEMA_VERSION = 12;
 
 let database: Database | null = null;
 let schemaVersionChecked = false;

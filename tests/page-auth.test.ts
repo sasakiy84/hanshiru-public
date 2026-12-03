@@ -13,7 +13,7 @@ const user: CurrentUser = {
 };
 
 describe("page authentication guard", () => {
-  it.each(["/", "/documents/[documentFolder]", "/documents/[documentFolder]/[pageFileName]"])(
+  it.each(["/", "/account", "/documents/[documentFolder]", "/documents/[documentFolder]/[pageFileName]"])(
     "redirects an anonymous page request for %s to login",
     (routeId) => {
       let caught: unknown;
@@ -36,7 +36,7 @@ describe("page authentication guard", () => {
     expect(enforceRouteAuthentication(null, null, messagesByLocale.ja)).toBeNull();
   });
 
-  it.each(["/api/tasks/[taskId]/pages/[taskPageId]/annotations", "/documents/[documentFolder]/[pageFileName]/preview"])(
+  it.each(["/api/tasks/[taskId]/pages/[taskPageId]/annotations", "/api/admin/users", "/api/users/[userId]/password", "/documents/[documentFolder]/[pageFileName]/preview"])(
     "returns the shared 401 envelope for an anonymous JSON request to %s",
     async (routeId) => {
       const response = enforceRouteAuthentication(routeId, null, messagesByLocale.en);

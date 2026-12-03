@@ -2,6 +2,7 @@ import type { AnnotationBox, WorkflowStatus } from "$lib/types/domain";
 
 export type AnnotationCommand =
   | { code: "selection.clear"; payload: Record<string, never> }
+  | { code: "category.toggleAllVisibility"; payload: Record<string, never> }
   | { code: "box.deleteSelected"; payload: Record<string, never> }
   | { code: "box.copySelectedTemplate"; payload: Record<string, never> }
   | { code: "viewport.zoomIn"; payload: { anchor: null } }
@@ -24,6 +25,7 @@ export type KeyboardCommandInput = {
   ctrlKey: boolean;
   metaKey: boolean;
   shiftKey: boolean;
+  altKey?: boolean;
   targetTagName: string | null;
   selectedBoxCount: number;
   workflowStatus: WorkflowStatus;
@@ -41,6 +43,12 @@ export function buildAnnotationCommandFromKeyboard(input: KeyboardCommandInput):
   }
 
   const primaryModifier = input.ctrlKey || input.metaKey;
+  if (
+    primaryModifier && input.key.toLowerCase() === "a" &&
+    !input.shiftKey && !input.altKey
+  ) {
+    return { code: "category.toggleAllVisibility", payload: {} };
+  }
   if (primaryModifier && input.key.toLowerCase() === "z" && canEdit(input.workflowStatus, input.readonly)) {
     if (input.shiftKey && input.canRedo === true) return { code: "annotation.redo", payload: {} };
     if (!input.shiftKey && input.canUndo === true) return { code: "annotation.undo", payload: {} };

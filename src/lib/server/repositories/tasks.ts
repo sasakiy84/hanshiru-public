@@ -1,4 +1,5 @@
 // 注釈タスク、current state の一覧、レビュー状態遷移を扱う repository。
+import { listImportSourcesForPage } from "./imports";
 import { error } from "@sveltejs/kit";
 import type { Database } from "bun:sqlite";
 import { getDatabase } from "$lib/server/db";
@@ -191,8 +192,23 @@ export function retrieveEditableTaskPageForAccess(taskId: string, taskPageId: st
   return toTaskPage(row);
 }
 
+export function retrieveTaskAnnotationExport(taskId: string, user: CurrentUser, db: Database = getDatabase()): AnnotationExportTask {
+  // 閲覧権限とページ間の関連を同じ読み取り時点で確定する。
+  db.run("BEGIN");
+  try {
+    assertCanViewTask(taskId, user, db);
+    const [task] = listAnnotationExportTasks(taskId, db);
+    if (task === undefined) throw error(404, { message: "Task was not found." });
+    db.run("COMMIT");
+    return task;
+  } catch (caught) {
+    if (db.inTransaction) db.run("ROLLBACK");
+    throw caught;
+  }
+}
+
 export function listAnnotationExportTasks(taskId: string | null, db: Database): AnnotationExportTask[] {
-  // CLI export は認可済み request を経由しないため、read-only DB から task ごとの現在状態を明示的に組み立てる。
+  // 呼び出し元の read transaction でタスクごとの現在状態を組み立てる。
   const taskSql = `SELECT annotation_tasks.id AS task_id, annotation_tasks.document_id, documents.folder_name AS document_folder, documents.title AS document_title, documents.creator, documents.repository, documents.collection_name, documents.document_type, documents.page_count,
       assignee.id AS assignee_id, assignee.display_name AS assignee_display_name, assignee.role AS assignee_role, reviewer.id AS reviewer_id, reviewer.display_name AS reviewer_display_name,
       annotation_tasks.workflow_status, annotation_tasks.blocked_from_status, annotation_tasks.due_at, annotation_tasks.note, annotation_tasks.last_saved_at, annotation_tasks.submitted_at, annotation_tasks.reviewed_at, annotation_tasks.created_at, annotation_tasks.updated_at, annotation_tasks.annotation_state_version
@@ -221,7 +237,7 @@ export function listAnnotationExportTasks(taskId: string | null, db: Database): 
 }
 
 export function listAdminPreviewOptions(documentPageId: string, user: CurrentUser | null, db: Database = getDatabase()): AdminPreviewOption[] {
-  const importOptions = db.query<{ id: string; import_source_id: string; name: string }, [string]>(`SELECT annotation_import_snapshots.id, annotation_import_snapshots.import_source_id, annotation_import_sources.name FROM annotation_import_snapshots JOIN annotation_import_sources ON annotation_import_sources.id = annotation_import_snapshots.import_source_id WHERE annotation_import_snapshots.document_page_id = ? ORDER BY annotation_import_sources.name`).all(documentPageId).map((row) => ({ kind: "import_snapshot" as const, label: `import: ${row.name}`, importSourceId: row.import_source_id, importSnapshotId: row.id }));
+  const importOptions: AdminPreviewOption[] = listImportSourcesForPage(documentPageId, db).map((source) => ({ kind: "import_candidate", label: `import: ${source.name}`, importSourceId: source.id }));
   if (user === null) return importOptions;
   const assigneeFilter = user.role === "admin" ? "" : " AND annotation_tasks.assignee_user_id = ?";
   const params = user.role === "admin" ? [documentPageId] : [documentPageId, user.id];
@@ -344,7 +360,7 @@ function taskPageSql(whereClause: string): string {
     ${whereClause}`;
 }
 
-function assertCanViewTask(taskId: string, user: CurrentUser, db: Database): AnnotationTask {
+export function assertCanViewTask(taskId: string, user: CurrentUser, db: Database): AnnotationTask {
   // task の存在と閲覧権限を同時に確認し、repository 内の入口で共通の 404/403 にする。
   const row = db.query<TaskRow, [string]>(`SELECT annotation_tasks.*, documents.title AS document_title, users.display_name AS assignee_display_name FROM annotation_tasks JOIN documents ON documents.id = annotation_tasks.document_id JOIN users ON users.id = annotation_tasks.assignee_user_id WHERE annotation_tasks.id = ?`).get(taskId);
   if (row === null) throw error(404, { message: "Task was not found." });

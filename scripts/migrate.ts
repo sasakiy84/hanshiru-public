@@ -2,7 +2,6 @@ import { existsSync, writeFileSync } from "node:fs";
 import { dirname, basename, join } from "node:path";
 import type { Database } from "bun:sqlite";
 import { getDatabase, getDatabasePath, listMigrationFiles, type MigrationFile } from "../src/lib/server/db";
-import { validateMutableTaskGraphMigration } from "./validate-mutable-task-graph-migration";
 
 type AppliedMigration = {
   version: number;
@@ -31,6 +30,11 @@ export async function migrateDatabase(options: MigrationOptions = {}): Promise<v
   const appliedRows = hasSchemaMigrations
     ? db.query<AppliedMigration, []>("SELECT version, name, checksum FROM schema_migrations ORDER BY version").all()
     : [];
+  const appliedVersion = Math.max(0, ...appliedRows.map((row) => row.version));
+  const baselineVersion = migrations[0]?.version ?? 0;
+  if (appliedVersion > 0 && appliedVersion < baselineVersion) {
+    throw new Error(`DB schema ${appliedVersion} is no longer supported; use a schema ${baselineVersion} or newer database.`);
+  }
   const appliedByVersion = new Map(appliedRows.map((row: AppliedMigration) => [row.version, row]));
 
   if (options.status) {
@@ -80,9 +84,6 @@ export async function migrateDatabase(options: MigrationOptions = {}): Promise<v
 
   for (const migration of pending) {
     console.log(`applying ${migration.path}`);
-    if (migration.version === 4) {
-      validateMutableTaskGraphMigration(db);
-    }
     db.run(migration.sql);
     db.query("INSERT INTO schema_migrations (version, name, checksum, applied_at) VALUES (?, ?, ?, ?)").run(
       migration.version,

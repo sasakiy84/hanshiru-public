@@ -48,26 +48,6 @@ export function createCategory(input: { name: string; colorMain: string; descrip
   db.query(`INSERT INTO annotation_categories (id, name, color_main, color_background, color_text, description_markdown, sort_order, is_selectable, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`).run(crypto.randomUUID(), input.name, input.colorMain, "#ffffff", "#111827", input.descriptionMarkdown, sortOrder, now, now);
 }
 
-export type UpdateCategoryInput = {
-  id: string;
-  name: string;
-  colorMain: string;
-  descriptionMarkdown: string;
-  sortOrder: number;
-  isSelectable: boolean;
-};
-
-export function updateCategory(input: UpdateCategoryInput, user: CurrentUser, db: Database = getDatabase()): void {
-  if (user.role !== "admin") throw error(403, { message: "Only admin can update categories." });
-  if (input.name.trim() === "") throw error(400, { message: "Category name is required." });
-  const result = db.query(
-    `UPDATE annotation_categories
-     SET name = ?, color_main = ?, description_markdown = ?, sort_order = ?, is_selectable = ?, updated_at = ?
-     WHERE id = ?`
-  ).run(input.name, input.colorMain, input.descriptionMarkdown, input.sortOrder, input.isSelectable ? 1 : 0, new Date().toISOString(), input.id);
-  if (result.changes === 0) throw error(404, { message: "Category was not found." });
-}
-
 export type UpdateGraphTypeInput = {
   id: string;
   name: string;
@@ -118,7 +98,7 @@ export function updateGroupTypeCompositeColor(input: { id: string; typeIds: stri
 }
 
 export function listCategoryAliases(db: Database = getDatabase()): AnnotationCategoryAlias[] {
-  return db.query<AliasRow, []>(`SELECT annotation_category_aliases.*, GROUP_CONCAT(annotation_category_alias_members.category_id, '|') AS category_ids FROM annotation_category_aliases LEFT JOIN annotation_category_alias_members ON annotation_category_alias_members.alias_id = annotation_category_aliases.id GROUP BY annotation_category_aliases.id ORDER BY annotation_category_aliases.sort_order, annotation_category_aliases.name`).all().map(toCategoryAlias);
+  return db.query<AliasRow, []>(`SELECT annotation_category_aliases.*, (SELECT GROUP_CONCAT(category_id, '|') FROM (SELECT category_id FROM annotation_category_alias_members WHERE alias_id = annotation_category_aliases.id ORDER BY member_order)) AS category_ids FROM annotation_category_aliases ORDER BY sort_order, name`).all().map(toCategoryAlias);
 }
 
 export function createCategoryAlias(input: { name: string; descriptionMarkdown: string; categoryIds: string[] }, user: CurrentUser, db: Database = getDatabase()): void {
@@ -131,41 +111,6 @@ export function createCategoryAlias(input: { name: string; descriptionMarkdown: 
   db.run("BEGIN IMMEDIATE");
   try {
     insertCategoryAliasRow(db, { id: aliasId, name: input.name, descriptionMarkdown: input.descriptionMarkdown, sortOrder, isSelectable: true, categoryIds, createdAt: now, updatedAt: now });
-    db.run("COMMIT");
-  } catch (caught) {
-    if (db.inTransaction) db.run("ROLLBACK");
-    throw caught;
-  }
-}
-
-export type UpdateCategoryAliasInput = {
-  id: string;
-  name: string;
-  descriptionMarkdown: string;
-  categoryIds: string[];
-  sortOrder: number;
-  isSelectable: boolean;
-};
-
-export function updateCategoryAlias(input: UpdateCategoryAliasInput, user: CurrentUser, db: Database = getDatabase()): void {
-  if (user.role !== "admin") throw error(403, { message: "Only admin can update category aliases." });
-  const categoryIds = [...new Set(input.categoryIds)].filter((categoryId: string) => categoryId !== "");
-  if (input.name.trim() === "" || categoryIds.length === 0) throw error(400, { message: "Alias name and categories are required." });
-  const now = new Date().toISOString();
-  db.run("BEGIN IMMEDIATE");
-  try {
-    const result = db.query(
-      `UPDATE annotation_category_aliases
-       SET name = ?, description_markdown = ?, sort_order = ?, is_selectable = ?, updated_at = ?
-       WHERE id = ?`
-    ).run(input.name, input.descriptionMarkdown, input.sortOrder, input.isSelectable ? 1 : 0, now, input.id);
-    if (result.changes === 0) {
-      db.run("ROLLBACK");
-      throw error(404, { message: "Category alias was not found." });
-    }
-    db.query("DELETE FROM annotation_category_alias_members WHERE alias_id = ?").run(input.id);
-    const insertMember = db.query(`INSERT INTO annotation_category_alias_members (alias_id, category_id, member_order) VALUES (?, ?, ?)`);
-    categoryIds.forEach((categoryId: string, index: number) => insertMember.run(input.id, categoryId, index));
     db.run("COMMIT");
   } catch (caught) {
     if (db.inTransaction) db.run("ROLLBACK");

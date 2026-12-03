@@ -3,6 +3,43 @@ import { APP_SCHEMA_VERSION } from "$lib/server/db";
 import type { AnnotationExportTask } from "$lib/server/repositories/tasks";
 import type { AnnotationPageState, AnnotationRelation, AnnotationTaskPage } from "$lib/types/domain";
 
+export type TaskAnnotationExportPayload = {
+  formatVersion: 1;
+  taskId: string;
+  document: Pick<AnnotationExportTask["document"], "id" | "folderName" | "title">;
+  stateVersion: number;
+  pages: Array<{
+    taskPageId: string;
+    pageFileName: string;
+    taskPageOrder: number;
+    lastSavedAt: string | null;
+    imageWidth: number | null;
+    imageHeight: number | null;
+    annotations: Pick<AnnotationPageState, "boxes" | "groups"> | null;
+  }>;
+  relations: AnnotationRelation[];
+};
+
+export function toTaskAnnotationExportPayload(exportTask: AnnotationExportTask): TaskAnnotationExportPayload {
+  const { task, document, stateVersion, relations, pages } = exportTask;
+  return {
+    formatVersion: 1,
+    taskId: task.id,
+    document: { id: document.id, folderName: document.folderName, title: document.title },
+    stateVersion,
+    pages: pages.map(({ taskPage, state, imageWidth, imageHeight }) => ({
+      taskPageId: taskPage.id,
+      pageFileName: taskPage.fileName,
+      taskPageOrder: taskPage.taskPageOrder,
+      lastSavedAt: taskPage.lastSavedAt,
+      imageWidth,
+      imageHeight,
+      annotations: taskPage.lastSavedAt === null ? null : { boxes: state.boxes, groups: state.groups },
+    })),
+    relations,
+  };
+}
+
 export type SavedAnnotationExportPayload = {
   metadata: { savedAt: string; textbookFolder: string; page: string; imageWidth: number | null; imageHeight: number | null };
   annotations: { boxes: AnnotationPageState["boxes"]; groups: AnnotationPageState["groups"]; edges: ReturnType<typeof projectSamePageRelations> };

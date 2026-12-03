@@ -11,7 +11,7 @@ const user: CurrentUser = { id: "user", loginId: "user", displayName: "User", ro
 let fixture: MigratedTestDatabase;
 
 beforeEach(async () => {
-  fixture = createMigratedTestDatabase("hanshiru-activity-markers-", 6);
+  fixture = createMigratedTestDatabase("hanshiru-activity-markers-");
   const now = new Date().toISOString();
   fixture.db.query("INSERT INTO users (id, login_id, display_name, role, locale, password_hash, created_at, updated_at) VALUES (?, ?, ?, 'annotator', 'ja', ?, ?, ?)").run(user.id, user.loginId, user.displayName, await hashPassword("correct-password"), now, now);
 });

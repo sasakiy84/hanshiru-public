@@ -1,14 +1,16 @@
 <script lang="ts">
-  import { goto, invalidateAll, replaceState } from "$app/navigation";
+  import { beforeNavigate, goto, invalidateAll, replaceState } from "$app/navigation";
   import { resolve } from "$app/paths";
-  import { page } from "$app/state";
-  import { onMount, tick } from "svelte";
+  import { navigating, page } from "$app/state";
+  import { onMount, tick, type Snippet } from "svelte";
   import AnnotationCanvas from "$lib/components/AnnotationCanvas.svelte";
   import AnnotationPageSidebarNavigation from "$lib/components/AnnotationPageSidebarNavigation.svelte";
+  import type { AnnotationSaveResponse } from "$lib/types/domain";
   import type { PageData } from "./$types";
 
   type PendingNavigation =
     | { kind: "tasks"; taskId: string }
+    | { kind: "url"; url: URL }
     | {
         kind: "annotation";
         taskId: string;
@@ -19,7 +21,15 @@
   let { data }: { data: PageData } = $props();
   const m = $derived(data.messages);
   let canvasDirty = $state(false);
+  let lastLocallySavedPageData = $state.raw<PageData | null>(null);
+  const latestSavedTaskPageId = $derived.by(() => {
+    const savedPage = data.taskPages.find((candidate) => candidate.id === data.latestSavedTaskPageId);
+    return lastLocallySavedPageData === data && data.taskPage.taskPageOrder > (savedPage?.taskPageOrder ?? 0)
+      ? data.taskPage.id
+      : data.latestSavedTaskPageId;
+  });
   let pendingNavigation = $state<PendingNavigation | null>(null);
+  let allowingNavigation = false;
   let saveCurrentCanvas: (() => Promise<boolean>) | null = null;
   let dirtyDialog: HTMLDialogElement;
   let importSaveDialog: HTMLDialogElement;
@@ -31,6 +41,21 @@
     data.workflowStatus === "pending" || data.workflowStatus === "in_progress",
   );
   const previewStorageKey = "hanshiru.annotate.previewImport";
+  const importSaveKey = $derived(
+    `${data.taskId}:${data.taskPage.id}:${data.selectedImportSourceId ?? ""}`,
+  );
+  const importSaved = $derived(
+    data.initiallyDirty && page.state.completedImportSaveKey === importSaveKey,
+  );
+  const importLoadMessage = $derived(
+    importSaved ? m.importSnapshotSucceeded : data.importLoadMessage,
+  );
+
+  beforeNavigate((navigation) => {
+    if (!canvasDirty || allowingNavigation || navigation.willUnload || navigation.to === null) return;
+    navigation.cancel();
+    queueNavigation({ kind: "url", url: navigation.to.url });
+  });
 
   onMount(() => {
     const storedPreview = window.localStorage.getItem(previewStorageKey);
@@ -39,13 +64,9 @@
   });
 
   function registerSaveHandle(saveCurrent: () => Promise<boolean>): void {
-    // import を編集データとして読み込んだ直後だけ、誤って未保存のまま作業を進めないよう保存確認を出す。
+    // 未保存ページの候補は自動保存し、保存済みページを置き換える場合だけ確認する。
     saveCurrentCanvas = saveCurrent;
-    const importSaveKey = `${data.taskId}:${data.taskPage.id}:${data.selectedImportSourceId ?? ""}`;
-    if (
-      data.initiallyDirty &&
-      page.state.completedImportSaveKey === importSaveKey
-    ) {
+    if (importSaved) {
       // shallow replace 前の page data が履歴復帰で再利用された場合は、現在の URL から
       // 保存済み state を再取得する。ページを離れているため editor history の破棄も許容される。
       importSavePromptData = data;
@@ -54,14 +75,17 @@
         | ""
         | `?${string}`
         | `#${string}`;
-      void goto(resolve(`/annotate/[taskId]/[taskPageId]${searchAndHash}`, {
-        taskId: data.taskId,
-        taskPageId: data.taskPage.id,
-      }), {
-        replaceState: true,
-        invalidateAll: true,
-        state: page.state,
-      });
+      void goto(
+        resolve(`/annotate/[taskId]/[taskPageId]${searchAndHash}`, {
+          taskId: data.taskId,
+          taskPageId: data.taskPage.id,
+        }),
+        {
+          replaceState: true,
+          invalidateAll: true,
+          state: page.state,
+        },
+      );
       return;
     }
     if (
@@ -72,7 +96,11 @@
     )
       return;
     importSavePromptData = data;
-    void tick().then(() => importSaveDialog.showModal());
+    if (data.taskPage.lastSavedAt === null) {
+      void saveLoadedImportNow();
+    } else {
+      void tick().then(() => importSaveDialog.showModal());
+    }
   }
 
   function updatePreviewImport(event: Event): void {
@@ -86,16 +114,21 @@
   }
 
   function interceptNavigation(event: SubmitEvent): void {
-    // 未保存変更がある場合だけform遷移を止め、submitterを含むGET URLとして保持する。
+    // 未保存変更がある場合は確認し、選択欄を現在の表示に戻してキャンセルに備える。
     if (!canvasDirty) return;
     event.preventDefault();
     navigationMessage = null;
     if (event.currentTarget instanceof HTMLFormElement) {
+      const search = getFormNavigationSearch(event.currentTarget);
+      const sourceSelect =
+        event.currentTarget.elements.namedItem("importSourceId");
+      if (sourceSelect instanceof HTMLSelectElement)
+        sourceSelect.value = data.selectedImportSourceId ?? "";
       queueNavigation({
         kind: "annotation",
         taskId: data.taskId,
         taskPageId: data.taskPage.id,
-        search: getFormNavigationSearch(event.currentTarget, event.submitter),
+        search,
       });
     }
   }
@@ -117,10 +150,12 @@
     });
   }
 
-  function requestPageNavigation(direction: "previous" | "next"): void {
+  function requestPageNavigation(direction: "previous" | "next" | "latestSaved"): void {
     // ページ移動時も import source と preview 状態を引き継ぎ、連続ページで同じ取り込み結果を確認できるようにする。
     const taskPage =
-      direction === "previous" ? data.previousTaskPage : data.nextTaskPage;
+      direction === "latestSaved"
+        ? data.taskPages.find((candidate) => candidate.id === latestSavedTaskPageId) ?? null
+        : direction === "previous" ? data.previousTaskPage : data.nextTaskPage;
     if (taskPage === null) return;
     const searchParams = new URLSearchParams();
     if (
@@ -188,10 +223,13 @@
     }
   }
 
-  async function finishSuccessfulSave(): Promise<void> {
-    // 保存時にcomponentを再生成せず、importの一度きりqueryだけをbrowser履歴から除く。
-    if (!page.url.searchParams.has("loadImport")) return;
-    const completedImportSaveKey = `${data.taskId}:${data.taskPage.id}:${data.selectedImportSourceId ?? ""}`;
+  async function finishSuccessfulSave(result: AnnotationSaveResponse, hasUnsavedChanges: boolean): Promise<void> {
+    if (!result.unchanged) lastLocallySavedPageData = data;
+    if (hasUnsavedChanges) return;
+    // 読み込み済み候補を保存した履歴では、戻る操作でも同じ候補を再適用しない。
+    navigationMessage = null;
+    if (!data.initiallyDirty && !page.url.searchParams.has("loadImport"))
+      return;
     const nextUrl = new URL(page.url);
     nextUrl.searchParams.delete("loadImport");
     const searchAndHash = `${nextUrl.search}${nextUrl.hash}` as
@@ -203,12 +241,17 @@
         taskId: data.taskId,
         taskPageId: data.taskPage.id,
       }),
-      { ...page.state, completedImportSaveKey },
+      { ...page.state, completedImportSaveKey: importSaveKey },
     );
   }
 
   function requestTaskPageNavigation(taskPageId: string): void {
-    queueNavigation({ kind: "annotation", taskId: data.taskId, taskPageId, search: "" });
+    queueNavigation({
+      kind: "annotation",
+      taskId: data.taskId,
+      taskPageId,
+      search: "",
+    });
   }
 
   async function reloadAfterConflict(): Promise<void> {
@@ -234,8 +277,12 @@
   }
 
   function navigate(navigation: PendingNavigation): Promise<void> {
+    allowingNavigation = true;
+    // SvelteKitから受け取ったURLにはbase pathが含まれるため、そのまま渡す。
     const request =
-      navigation.kind === "tasks"
+      navigation.kind === "url"
+        ? goto(navigation.url)
+        : navigation.kind === "tasks"
         ? goto(
             resolve(`/tasks?taskId=${encodeURIComponent(navigation.taskId)}`),
           )
@@ -247,24 +294,14 @@
           );
     return request.catch(() => {
       navigationMessage = m.navigationFailed;
-    });
+    }).finally(() => { allowingNavigation = false; });
   }
 
-  function getFormNavigationSearch(
-    form: HTMLFormElement,
-    submitter: HTMLElement | null,
-  ): "" | `?${string}` {
-    // GET formのsuccessful controlsと押されたsubmit buttonをqueryへ変換する。
+  function getFormNavigationSearch(form: HTMLFormElement): "" | `?${string}` {
+    // GET formの入力値を、確認後に遷移するqueryとして保持する。
     const searchParams = new URLSearchParams();
     for (const [name, value] of new FormData(form)) {
       if (typeof value === "string") searchParams.append(name, value);
-    }
-    if (
-      (submitter instanceof HTMLButtonElement ||
-        submitter instanceof HTMLInputElement) &&
-      submitter.name !== ""
-    ) {
-      searchParams.append(submitter.name, submitter.value);
     }
     const search = searchParams.toString();
     return search === "" ? "" : `?${search}`;
@@ -274,49 +311,68 @@
 <svelte:window onbeforeunload={handleBeforeUnload} />
 
 <svelte:head>
-  <title>{m.annotationEditor} - {m.appName}</title>
+  <title>{m.page} {data.taskPage.taskPageOrder} - {data.documentTitle} - {m.appName}</title>
 </svelte:head>
 
-<main class="annotation-page">
-  {#snippet sidebarControls()}
+<main class="annotation-workspace">
+  {#snippet sidebarControls(textEditor: Snippet)}
     <AnnotationPageSidebarNavigation
       backTarget={{ kind: "tasks" }}
       backLabel={m.tasks}
       pageNumber={data.taskPage.taskPageOrder}
+      totalPages={data.taskPages.length}
       fileName={data.taskPage.fileName}
       hasPrevious={data.previousTaskPage !== null}
       hasNext={data.nextTaskPage !== null}
+      hasLatestSavedPage={latestSavedTaskPageId !== null && latestSavedTaskPageId !== data.taskPage.id}
+      onLatestSavedPageNavigate={() => requestPageNavigation("latestSaved")}
+      navigationPending={navigating.to !== null}
       messages={data.messages}
       onNavigate={requestPageNavigation}
       onBack={openTaskList}
     />
-    <form method="get" class="load-form" onsubmit={interceptNavigation}>
-      <label class="field">
-        <span>{m.importSource}</span>
-        <select name="importSourceId">
-          <option value="">{m.noImportSource}</option>
-          {#each data.importSources as source (source.id)}
-            <option
-              value={source.id}
-              selected={data.selectedImportSourceId === source.id}
-              >{source.name}</option
-            >
-          {/each}
-        </select>
-      </label>
-      <label class="preview-toggle"
-        ><input
-          type="checkbox"
-          name="previewImport"
-          value="1"
-          checked={previewImport}
-          onchange={updatePreviewImport}
-        /> <span>{m.preview}</span></label
+    {@render textEditor()}
+    {#if data.importSources.length > 0 || previewImport}
+      <form
+        method="get"
+        class="load-form"
+        onsubmit={interceptNavigation}
+        aria-busy={navigating.to !== null}
       >
-      <button type="submit" name="loadImport" value="1">{m.loadImport}</button>
-    </form>
-    {#if data.importLoadMessage}<p class="load-message">
-        {data.importLoadMessage}
+        <input type="hidden" name="loadImport" value="1" />
+        {#if data.importSources.length > 0}
+          <label class="field">
+            <span>{m.importSource}</span>
+            <select
+              name="importSourceId"
+              disabled={navigating.to !== null}
+              onchange={(event) => event.currentTarget.form?.requestSubmit()}
+            >
+              <option value="">{m.noImportSource}</option>
+              {#each data.importSources as source (source.id)}
+                <option
+                  value={source.id}
+                  selected={data.selectedImportSourceId === source.id}
+                  >{source.name}</option
+                >
+              {/each}
+            </select>
+          </label>
+        {/if}
+        <label class="preview-toggle"
+          ><input
+            type="checkbox"
+            name="previewImport"
+            value="1"
+            checked={previewImport}
+            disabled={navigating.to !== null}
+            onchange={updatePreviewImport}
+          /> <span>{m.preview}</span></label
+        >
+      </form>
+    {/if}
+    {#if importLoadMessage}<p class="load-message" role="status">
+        {importLoadMessage}
       </p>{/if}
     {#if navigationMessage}<p class="load-message" role="status">
         {navigationMessage}
@@ -328,6 +384,8 @@
       taskId={data.taskId}
       taskPageId={data.taskPage.id}
       document={data.documentState}
+      initialConsiderations={data.considerations}
+      initialSelectedBoxId={page.url.searchParams.get("boxId")}
       categories={data.categories}
       aliases={data.aliases}
       relationTypes={data.relationTypes}
@@ -370,7 +428,10 @@
         <p class="relation-impact" role="alert">
           {m.importCrossPageRelationImpact
             .replace("{count}", String(data.importRelationImpact.count))
-            .replace("{pages}", data.importRelationImpact.pageFileNames.join(", "))}
+            .replace(
+              "{pages}",
+              data.importRelationImpact.pageFileNames.join(", "),
+            )}
         </p>
       {/if}
       <div class="dirty-dialog-actions">
@@ -412,9 +473,12 @@
 </main>
 
 <style>
-  .annotation-page {
+  .annotation-workspace {
+    --annotation-editor-height: 100%;
     display: grid;
-    min-height: calc(100vh - 55px);
+    grid-template-rows: minmax(0, 1fr);
+    min-height: 0;
+    min-width: 0;
   }
   .dirty-dialog {
     max-width: 420px;

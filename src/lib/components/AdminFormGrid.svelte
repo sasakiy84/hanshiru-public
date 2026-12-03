@@ -1,17 +1,28 @@
 <!-- 管理画面の作成、更新フォームで使う 2 カラムのフォーム枠。 -->
 <script lang="ts">
   import type { Snippet } from "svelte";
+  import type { HTMLFormAttributes } from "svelte/elements";
 
   let {
     action,
     submitLabel,
+    submitDisabled = false,
+    onsubmit,
     children,
-  }: { action: string; submitLabel: string; children: Snippet } = $props();
+  }: {
+    action: string;
+    submitLabel: string;
+    submitDisabled?: boolean;
+    onsubmit?: HTMLFormAttributes["onsubmit"];
+    children: Snippet;
+  } = $props();
 </script>
 
-<form method="post" {action} class="admin-form-grid">
+<form method="post" {action} {onsubmit} class="admin-form-grid">
   {@render children()}
-  <button class="primary" type="submit">{submitLabel}</button>
+  <button class="primary" type="submit" disabled={submitDisabled}
+    >{submitLabel}</button
+  >
 </form>
 
 <style>

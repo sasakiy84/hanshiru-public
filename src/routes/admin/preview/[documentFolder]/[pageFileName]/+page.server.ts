@@ -1,8 +1,9 @@
-import { redirect } from "@sveltejs/kit";
+import { resolve } from "$app/paths";
+import { error, isHttpError, redirect } from "@sveltejs/kit";
 import { projectSamePageRelations } from "$lib/annotation/relation-conversion";
 import { requireAdmin } from "$lib/server/auth";
 import { readFormString, readTrimmedFormString, requiredActionFailure } from "$lib/server/form-actions";
-import { buildImageUrl, createReviewComment, listAdminPreviewOptions, listCategories, listCommentsForTaskPage, listGroupTypeCompositeColors, listGroupTypes, listRelationTypeCompositeColors, listRelationTypes, listTaskPages, retrieveDocumentPageByFolderAndFile, retrieveGroupTypeColorDefaults, retrieveImportSnapshotById, retrieveRelationTypeColorDefaults, retrieveTaskEditorState, returnTaskToProgress } from "$lib/server/repositories";
+import { categoriesWithCandidateLabels, buildImageUrl, createReviewComment, listAdminPreviewOptions, listCategories, listCommentsForTaskPage, listGroupTypeCompositeColors, listGroupTypes, listRelationTypeCompositeColors, listRelationTypes, listTaskPages, retrieveDocumentPageByFolderAndFile, retrieveGroupTypeColorDefaults, readImportCandidateForPage, retrieveRelationTypeColorDefaults, retrieveTaskEditorState, returnTaskToProgress } from "$lib/server/repositories";
 import type { Actions, PageServerLoad } from "./$types";
 import type { AdminPreviewOption, AnnotationDocument, AnnotationRelation, AnnotationRemoteNodeSummary, AnnotationTaskPage, WorkflowStatus } from "$lib/types/domain";
 
@@ -18,7 +19,17 @@ export const load: PageServerLoad = async ({ locals, params, url }) => {
   let taskPages: AnnotationTaskPage[] = [];
   let documentState: AnnotationDocument = emptyDocument(params.documentFolder, params.pageFileName, page?.width ?? null, page?.height ?? null);
 
-  if (selectedOption?.kind === "import_snapshot") documentState = retrieveImportSnapshotById(selectedOption.importSnapshotId).document;
+  let candidateMessage: string | null = null;
+  if (selectedOption?.kind === "import_candidate" && page !== null) {
+    try {
+      const candidate = readImportCandidateForPage(selectedOption.importSourceId, page.id);
+      if (candidate === null) candidateMessage = locals.messages.importSnapshotMissing;
+      else documentState = candidate.document;
+    } catch (caught) {
+      if (!isHttpError(caught)) throw caught;
+      candidateMessage = locals.messages.invalidImportPayload;
+    }
+  }
   if (selectedOption?.kind === "task_page_state") {
     const state = retrieveTaskEditorState(selectedOption.taskId, selectedOption.taskPageId, user);
     documentState = { ...documentState, boxes: state.page.boxes, groups: state.page.groups, edges: projectSamePageRelations(selectedOption.taskPageId, state.relations) };
@@ -29,7 +40,7 @@ export const load: PageServerLoad = async ({ locals, params, url }) => {
     comments = listCommentsForTaskPage(selectedOption.taskId, selectedOption.taskPageId);
   }
 
-  return { documentState, relations, remoteNodeSummaries, taskPages, categories: listCategories(), relationTypes: listRelationTypes(), groupTypes: listGroupTypes(), relationTypeCompositeColors: listRelationTypeCompositeColors(), groupTypeCompositeColors: listGroupTypeCompositeColors(), relationTypeColorDefaults: retrieveRelationTypeColorDefaults(), groupTypeColorDefaults: retrieveGroupTypeColorDefaults(), options, selectedTarget: toPreviewTargetValue(selectedOption), selectedTaskPage, comments };
+  return { candidateMessage, documentState, relations, remoteNodeSummaries, taskPages, categories: categoriesWithCandidateLabels(listCategories(), documentState), relationTypes: listRelationTypes(), groupTypes: listGroupTypes(), relationTypeCompositeColors: listRelationTypeCompositeColors(), groupTypeCompositeColors: listGroupTypeCompositeColors(), relationTypeColorDefaults: retrieveRelationTypeColorDefaults(), groupTypeColorDefaults: retrieveGroupTypeColorDefaults(), options, selectedTarget: toPreviewTargetValue(selectedOption), selectedTaskPage, comments };
 };
 
 export const actions: Actions = {
@@ -51,23 +62,22 @@ export const actions: Actions = {
     const body = readTrimmedFormString(form, "body");
     if (taskId === "" || taskPageId === "" || body === "") return requiredActionFailure(locals.messages.required);
     returnTaskToProgress({ taskId, taskPageId, body }, user);
-    throw redirect(303, `/annotate/${taskId}/${taskPageId}`);
+    throw redirect(303, resolve("/annotate/[taskId]/[taskPageId]", { taskId, taskPageId }));
   }
 };
 
 function resolveSelectedPreviewOption(options: AdminPreviewOption[], url: URL): AdminPreviewOption | null {
-  const target = url.searchParams.get("target");
-  if (target !== null && target !== "") return options.find((option) => toPreviewTargetValue(option) === target) ?? null;
-  const mode = url.searchParams.get("mode");
-  const id = url.searchParams.get("id");
-  if (mode === "import" && id !== null) return options.find((option) => option.kind === "import_snapshot" && option.importSnapshotId === id) ?? null;
-  if (mode === "task-page" && id !== null) return options.find((option) => option.kind === "task_page_state" && option.taskPageId === id) ?? null;
-  return null;
+  if ([...url.searchParams.keys()].some((key) => key !== "target")) throw error(400, { message: "Preview accepts only the target parameter." });
+  const target = url.searchParams.get("target") ?? "";
+  if (target === "") return null;
+  const option = options.find((option) => toPreviewTargetValue(option) === target);
+  if (option === undefined) throw error(400, { message: "Preview target is invalid." });
+  return option;
 }
 
 function toPreviewTargetValue(option: AdminPreviewOption | null): string {
   if (option === null) return "";
-  return option.kind === "import_snapshot" ? `import:${option.importSnapshotId}` : `task-page:${option.taskPageId}`;
+  return option.kind === "import_candidate" ? `import-source:${option.importSourceId}` : `task-page:${option.taskPageId}`;
 }
 
 function emptyDocument(documentFolder: string, pageFileName: string, imageWidth: number | null, imageHeight: number | null): AnnotationDocument {

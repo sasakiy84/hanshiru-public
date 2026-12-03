@@ -24,7 +24,7 @@ const outsider: CurrentUser = {
 let fixture: MigratedTestDatabase;
 
 beforeEach(() => {
-  fixture = createMigratedTestDatabase("hanshiru-target-pages-", 6);
+  fixture = createMigratedTestDatabase("hanshiru-target-pages-");
   const now = new Date().toISOString();
   fixture.db
     .query(

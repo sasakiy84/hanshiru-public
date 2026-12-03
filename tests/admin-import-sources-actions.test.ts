@@ -1,63 +1,120 @@
-// Exercises admin import source form actions through Request objects without starting an HTTP server.
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { isRedirect } from "@sveltejs/kit";
+import { actions } from "../src/routes/admin/import-sources/+page.server";
+import {
+  listImportSources,
+  retrieveImportSource,
+} from "../src/lib/server/repositories/imports";
 import { messagesByLocale } from "../src/lib/i18n/messages";
-import { getDatabase } from "../src/lib/server/db";
-import { actions } from "../src/routes/admin/import-sources/[importSourceId]/+page.server";
-import { createMigratedTestDatabase, type MigratedTestDatabase } from "./helpers/test-database";
-import type { Locale } from "../src/lib/i18n/locales";
+import {
+  createMigratedTestDatabase,
+  type MigratedTestDatabase,
+} from "./helpers/test-database";
 import type { CurrentUser } from "../src/lib/types/domain";
 
-const admin: CurrentUser = { id: "admin-user", loginId: "admin", displayName: "Admin", role: "admin", locale: "ja" };
-
-let database: MigratedTestDatabase;
-
+const admin: CurrentUser = {
+  id: "admin-user",
+  loginId: "admin",
+  displayName: "Admin",
+  role: "admin",
+  locale: "ja",
+};
+let fixture: MigratedTestDatabase;
+let root: string;
 beforeEach(() => {
-  database = createMigratedTestDatabase("hanshiru-admin-import-sources-actions-");
-  const db = database.db;
-  const now = new Date().toISOString();
-  db.query(`INSERT INTO users (id, login_id, display_name, role, locale, password_hash, created_at, updated_at) VALUES ('admin-user', 'admin', 'Admin', 'admin', 'ja', 'hash', ?, ?)`).run(now, now);
-  db.query("INSERT INTO documents (id, folder_name, title, thumbnail_file_name, page_count) VALUES ('doc-1', 'doc', 'Document', '001.jpg', 2)").run();
-  db.query("INSERT INTO document_pages (id, document_id, file_name, page_order, width, height) VALUES ('page-1', 'doc-1', '001.jpg', 1, 1000, 2000), ('page-2', 'doc-1', '002.jpg', 2, 1000, 2000)").run();
-  db.query(`INSERT INTO annotation_import_sources (id, name, parser_type, description, created_by_user_id, created_at, updated_at) VALUES ('source-1', 'source', 'box_json', '', 'admin-user', ?, ?)`).run(now, now);
+  fixture = createMigratedTestDatabase("hanshiru-annotation-root-");
+  root = join(fixture.directory, "annotations");
+  mkdirSync(root);
+  fixture.db
+    .query(
+      "INSERT INTO users(id,login_id,display_name,role,password_hash,created_at,updated_at) VALUES('admin-user','admin','Admin','admin','hash',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)",
+    )
+    .run();
 });
-
-afterEach(() => {
-  database.cleanup();
-});
-
-describe("admin import source form actions", () => {
-  it("imports annotation snapshots from a document-folder directory using the selected parser type", async () => {
-    const importRoot = join(database.directory, "snapshots");
-    mkdirSync(join(importRoot, "doc"), { recursive: true });
-    writeFileSync(join(importRoot, "doc", "001.json"), JSON.stringify({ boxes: [{ boxId: "box-1", xyxyNormalized: [0.1, 0.1, 0.2, 0.2], categoryIds: ["title"] }] }));
-    writeFileSync(join(importRoot, "doc", "missing.json"), JSON.stringify({ boxes: [] }));
-    writeFileSync(join(importRoot, "doc", "002.json"), "{");
-
-    const result = await runImportDirectoryAction("ja", { parserType: "box_json", directoryPath: importRoot });
-    const db = getDatabase();
-
-    expect(result).toMatchObject({ ok: true, message: "1件を取り込み、1件を対象外、1件が失敗しました。" });
-    expect(db.query<{ count: number }, []>("SELECT COUNT(*) AS count FROM annotation_import_snapshots").get()?.count).toBe(1);
-    expect(db.query<{ parser_type: string; source_file_path: string }, []>("SELECT parser_type, source_file_path FROM annotation_import_snapshots").get()).toMatchObject({ parser_type: "box_json", source_file_path: "doc/001.json" });
-  });
-
-  it("rejects an import directory request without a parser type", async () => {
-    const result = await runImportDirectoryAction("en", { parserType: "", directoryPath: database.directory });
-
-    if (!(typeof result === "object" && result !== null && "status" in result)) throw new Error("import directory action did not fail validation");
-    expect(result).toMatchObject({ status: 400, data: { message: messagesByLocale.en.required } });
-  });
-});
-
-async function runImportDirectoryAction(locale: Locale, form: Record<string, string>): Promise<unknown> {
-  // import directory action に FormData を渡し、画面を起動せず取り込み結果を検証する。
-  const action = actions.importDirectory;
-  if (action === undefined) throw new Error("importDirectory action is not defined");
-  return await action({
-    request: new Request("http://example.test/admin/import-sources/source-1", { method: "POST", body: new URLSearchParams(form) }),
-    locals: { currentUser: admin, locale, messages: messagesByLocale[locale] },
-    params: { importSourceId: "source-1" }
-  } as Parameters<typeof action>[0]);
+afterEach(() => fixture.cleanup());
+async function save(
+  directory: string,
+  user: CurrentUser = admin,
+): Promise<unknown> {
+  return await actions.save!({
+    request: new Request("http://example.test/admin/import-sources?/save", {
+      method: "POST",
+      body: new URLSearchParams({ annotationRootDirectory: directory }),
+    }),
+    locals: { currentUser: user, messages: messagesByLocale.ja },
+  } as Parameters<NonNullable<typeof actions.save>>[0]);
 }
+
+describe("annotation root directory", () => {
+  it("discovers only immediate source directories without parsing their JSON", async () => {
+    mkdirSync(join(root, "gpt", "nested"), { recursive: true });
+    mkdirSync(join(root, "azure"));
+    mkdirSync(join(root, ".hidden"));
+    writeFileSync(join(root, "notes.json"), "not JSON");
+    writeFileSync(join(root, "gpt", "broken.json"), "not JSON");
+    symlinkSync(fixture.directory, join(root, "outside"));
+    expect(await save(root)).toMatchObject({ ok: true });
+    expect(
+      listImportSources(fixture.db).map(({ id, name }) => ({ id, name })),
+    ).toEqual([
+      { id: "azure", name: "azure" },
+      { id: "gpt", name: "gpt" },
+    ]);
+    expect(retrieveImportSource("../outside", fixture.db)).toBeNull();
+    expect(retrieveImportSource("gpt/nested", fixture.db)).toBeNull();
+    expect(
+      fixture.db
+        .query(
+          "SELECT name FROM sqlite_master WHERE name='annotation_import_sources'",
+        )
+        .get(),
+    ).toBeNull();
+  });
+
+  it("reflects added and removed source folders on the next listing", async () => {
+    await save(root);
+    expect(listImportSources(fixture.db)).toEqual([]);
+    mkdirSync(join(root, "new-model"));
+    expect(listImportSources(fixture.db).map((source) => source.id)).toEqual([
+      "new-model",
+    ]);
+    rmSync(join(root, "new-model"), { recursive: true });
+    expect(listImportSources(fixture.db)).toEqual([]);
+  });
+
+  it("rejects unavailable roots while keeping the configured root", async () => {
+    await save(root);
+    expect(await save(join(root, "missing"))).toMatchObject({ status: 400 });
+    expect(
+      fixture.db
+        .query(
+          "SELECT value FROM app_settings WHERE key='annotation_root_directory'",
+        )
+        .get(),
+    ).toEqual({ value: root });
+  });
+
+  it("allows disabling the root without changing shared files", async () => {
+    mkdirSync(join(root, "model"));
+    await save(root);
+    expect(await save("")).toMatchObject({ ok: true });
+    expect(listImportSources(fixture.db)).toEqual([]);
+    expect(await save(root)).toMatchObject({ ok: true });
+    expect(listImportSources(fixture.db)).toHaveLength(1);
+  });
+
+  it("keeps the page usable when a configured directory becomes unavailable", async () => {
+    await save(root);
+    rmSync(root, { recursive: true });
+    expect(listImportSources(fixture.db)).toEqual([]);
+  });
+
+  it("rejects a non-admin before updating the root", async () => {
+    await expect(save(root, { ...admin, role: "annotator" })).rejects.toSatisfy(
+      isRedirect,
+    );
+    expect(fixture.db.query("SELECT key FROM app_settings").all()).toEqual([]);
+  });
+});

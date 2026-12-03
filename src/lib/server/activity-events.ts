@@ -2,6 +2,7 @@ import type { ActivityEventCode, CurrentUser } from "$lib/types/domain";
 
 export const activityEventCodes = [
   "annotation.saved",
+  "annotation.consideration.updated",
   "task.submitted",
   "session.login",
   "session.logout",
@@ -9,8 +10,11 @@ export const activityEventCodes = [
   "page.navigated",
   "admin.user.created",
   "admin.user.updated",
+  "account.password.regenerated",
+  "admin.user.password.regenerated",
   "admin.category.created",
   "admin.category.updated",
+  "admin.category_settings.updated",
   "admin.category_alias.created",
   "admin.category_alias.updated",
   "admin.relation_type.created",
@@ -51,14 +55,12 @@ const actionDefinitions: Readonly<Record<string, Readonly<Record<string, Mutatio
     logout: { eventCode: "session.logout", requiredRole: "authenticated" }
   },
   "/admin/users": {
-    create: { eventCode: "admin.user.created", requiredRole: "admin" },
     update: { eventCode: "admin.user.updated", requiredRole: "admin" }
   },
   "/admin/categories": {
     create: { eventCode: "admin.category.created", requiredRole: "admin" },
-    update: { eventCode: "admin.category.updated", requiredRole: "admin" },
+    save: { eventCode: "admin.category_settings.updated", requiredRole: "admin" },
     createAlias: { eventCode: "admin.category_alias.created", requiredRole: "admin" },
-    updateAlias: { eventCode: "admin.category_alias.updated", requiredRole: "admin" }
   },
   "/admin/graph-types": {
     createRelationType: { eventCode: "admin.relation_type.created", requiredRole: "admin" },
@@ -77,11 +79,7 @@ const actionDefinitions: Readonly<Record<string, Readonly<Record<string, Mutatio
     importMetadata: { eventCode: "admin.metadata.imported", requiredRole: "admin" }
   },
   "/admin/import-sources": {
-    create: { eventCode: "admin.import_source.created", requiredRole: "admin" }
-  },
-  "/admin/import-sources/[importSourceId]": {
-    update: { eventCode: "admin.import_source.updated", requiredRole: "admin" },
-    importDirectory: { eventCode: "admin.annotation_snapshots.imported", requiredRole: "admin" }
+    save: { eventCode: "admin.settings.updated", requiredRole: "admin" }
   },
   "/admin/tasks": {
     create: { eventCode: "admin.task.created", requiredRole: "admin" },

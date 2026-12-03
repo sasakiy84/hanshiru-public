@@ -1,6 +1,6 @@
 import { error } from "@sveltejs/kit";
-import { maximumGroupNestingDepth, nodeKey } from "$lib/annotation/graph-operations";
-import type { AnnotationBox, AnnotationGraphEdge, AnnotationGraphGroup, AnnotationGraphGroupMember, AnnotationGraphNode } from "$lib/types/domain";
+import { maximumGroupNestingDepth, nodeKey } from "./graph-operations";
+import type { AnnotationBox, AnnotationGraphEdge, AnnotationGraphGroup, AnnotationGraphGroupMember, AnnotationGraphNode } from "../types/domain";
 
 export function normalizeGraphForSave(input: { boxes: AnnotationBox[]; groups?: AnnotationGraphGroup[]; edges?: AnnotationGraphEdge[]; relationTypeIds: string[]; groupTypeIds: string[] }): { groups: AnnotationGraphGroup[]; edges: AnnotationGraphEdge[] } {
   const boxIds = new Set(input.boxes.map((box: AnnotationBox) => box.boxId));

@@ -11,11 +11,11 @@ let fixture: MigratedTestDatabase;
 const tokens = new Map<string, string>();
 
 beforeEach(() => {
-  fixture = createMigratedTestDatabase("hanshiru-activity-hook-", 6);
+  fixture = createMigratedTestDatabase("hanshiru-activity-hook-");
   const now = new Date().toISOString();
   for (const user of [annotator, admin]) {
     fixture.db.query("INSERT INTO users (id, login_id, display_name, role, locale, password_hash, created_at, updated_at) VALUES (?, ?, ?, ?, 'ja', 'hash', ?, ?)").run(user.id, user.loginId, user.displayName, user.role, now, now);
-    const token = `token-${user.id}`;
+    const token = crypto.randomUUID();
     tokens.set(user.id, token);
     fixture.db.query("INSERT INTO sessions (id, user_id, token_hash, expires_at, created_at) VALUES (?, ?, ?, ?, ?)").run(`session-${user.id}`, user.id, hashSessionToken(token), "2099-01-01T00:00:00.000Z", now);
   }
@@ -35,13 +35,13 @@ describe("activity logging hook", () => {
     expect((await invoke({ user: annotator, routeId: "/api/tasks/[taskId]/pages/[taskPageId]/annotations", path: "/api/tasks/task/pages/page/annotations", status: 200 })).status).toBe(200);
     await invoke({ user: annotator, routeId: "/api/tasks/[taskId]/pages/[taskPageId]/annotations", path: "/api/tasks/task/pages/page/annotations?cache=1", status: 200 });
     await invoke({ user: annotator, routeId: "/api/tasks/[taskId]/pages/[taskPageId]/annotations", path: "/api/tasks/task/pages/page/annotations", status: 409 });
-    await invoke({ user: annotator, routeId: "/api/tasks/[taskId]/pages/[taskPageId]/vlm/relation-candidates", path: "/api/tasks/task/pages/page/vlm/relation-candidates", status: 200 });
-    await invoke({ user: annotator, routeId: "/admin/users", path: "/admin/users?/create", status: 303 });
-    await invoke({ user: admin, routeId: "/admin/users", path: "/admin/users?/create", status: 200 });
+    await invoke({ user: annotator, routeId: "/api/tasks/[taskId]/pages/[taskPageId]/vlm/graph-type-candidates", path: "/api/tasks/task/pages/page/vlm/graph-type-candidates", status: 200 });
+    await invoke({ user: annotator, routeId: "/admin/users", path: "/admin/users?/update", status: 303 });
+    await invoke({ user: admin, routeId: "/admin/users", path: "/admin/users?/update", status: 200 });
 
     expect(fixture.db.query<{ event_code: string; actor_user_id: string; path: string }, []>("SELECT event_code, actor_user_id, path FROM user_activity_logs ORDER BY created_at, id").all()).toEqual(expect.arrayContaining([
       { event_code: "annotation.saved", actor_user_id: annotator.id, path: "/api/tasks/task/pages/page/annotations" },
-      { event_code: "admin.user.created", actor_user_id: admin.id, path: "/admin/users" }
+      { event_code: "admin.user.updated", actor_user_id: admin.id, path: "/admin/users" }
     ]));
     expect(fixture.db.query<{ count: number }, []>("SELECT COUNT(*) AS count FROM user_activity_logs").get()?.count).toBe(2);
   });

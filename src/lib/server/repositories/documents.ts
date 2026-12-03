@@ -1,23 +1,16 @@
+import { createHash } from "node:crypto";
+import { buildMetadataImportChanges } from "../../metadata-import-preview";
 // 文書と文書ページの参照、メタデータ取り込みを扱う repository。
 import { error } from "@sveltejs/kit";
 import type { Database } from "bun:sqlite";
+import { MetadataImportError, MetadataImportConflictError } from "../metadata-errors";
 import { getDatabase } from "../db";
 import { upsertDocumentPageRows, upsertDocumentRow } from "./document-sql";
-import type { CurrentUser, DocumentPageRecord, DocumentRecord } from "../../types/domain";
+import type { CurrentUser, DocumentPageRecord, DocumentRecord, MetadataDocumentInput, MetadataImportPreview } from "../../types/domain";
 
 type DocumentRow = { id: string; folder_name: string; title: string; creator: string; repository: string; collection_name: string; document_type: string; thumbnail_file_name: string; page_count: number };
 type PageRow = { id: string; document_id: string; file_name: string; page_order: number; width: number | null; height: number | null };
 
-export type MetadataDocumentInput = {
-  folderName: string;
-  title: string;
-  creator: string;
-  repository: string;
-  collectionName: string;
-  documentType: string;
-  thumbnailFileName: string;
-  pages: Array<{ fileName: string; pageOrder: number; width: number | null; height: number | null }>;
-};
 
 export function listDocuments(db: Database = getDatabase()): DocumentRecord[] {
   return db.query<DocumentRow, []>("SELECT * FROM documents ORDER BY title, folder_name").all().map(toDocumentRecord);
@@ -38,10 +31,12 @@ export function retrieveDocumentPageByFolderAndFile(documentFolder: string, page
 }
 
 // metadata import は外部一覧の再取り込みを想定し、既存 document/page は更新するが一覧にない page の削除はしない。
-export function importMetadataDocuments(documents: MetadataDocumentInput[], user: CurrentUser, db: Database = getDatabase()): { documentCount: number; pageCount: number } {
+export function importMetadataDocuments(documents: MetadataDocumentInput[], user: CurrentUser, db: Database = getDatabase(), expectedFingerprint?: string): { documentCount: number; pageCount: number } {
   if (user.role !== "admin") throw error(403, { message: "Only admin can import metadata." });
+  assertUniqueMetadataPaths(documents);
   db.run("BEGIN IMMEDIATE");
   try {
+    if (expectedFingerprint !== undefined && buildPreviewFromDatabase(documents, db).fingerprint !== expectedFingerprint) throw new MetadataImportConflictError();
     let pageCount = 0;
     for (const document of documents) {
       const documentId = upsertDocument(document, db);
@@ -49,10 +44,10 @@ export function importMetadataDocuments(documents: MetadataDocumentInput[], user
         id: crypto.randomUUID(),
         documentId,
         fileName: page.fileName,
-        pageOrder: page.pageOrder,
-        width: page.width,
-        height: page.height
+        pageOrder: page.pageOrder
       })));
+      // 入力にない既存ページも保持するため、件数はDB上の実数へ揃える。
+      db.query("UPDATE documents SET page_count = (SELECT COUNT(*) FROM document_pages WHERE document_id = ?) WHERE id = ?").run(documentId, documentId);
       pageCount += document.pages.length;
     }
     db.run("COMMIT");
@@ -87,4 +82,32 @@ function toDocumentRecord(row: DocumentRow): DocumentRecord {
 
 function toPageRecord(row: PageRow): DocumentPageRecord {
   return { id: row.id, documentId: row.document_id, fileName: row.file_name, pageOrder: row.page_order, width: row.width, height: row.height };
+}
+
+// 差分確認はread transactionに閉じ、確認後の反映時は同じ差分をwrite transaction内で照合する。
+export function previewMetadataImport(documents: MetadataDocumentInput[], user: CurrentUser, db: Database = getDatabase()): MetadataImportPreview {
+  if (user.role !== "admin") throw error(403, { message: "Only admin can preview metadata." });
+  assertUniqueMetadataPaths(documents);
+  db.run("BEGIN");
+  try {
+    const preview = buildPreviewFromDatabase(documents, db);
+    db.run("COMMIT");
+    return preview;
+  } catch (caught) {
+    if (db.inTransaction) db.run("ROLLBACK");
+    throw caught;
+  }
+}
+function buildPreviewFromDatabase(documents: MetadataDocumentInput[], db: Database): MetadataImportPreview {
+  const existingDocuments = listDocuments(db);
+  const existingPages = db.query<PageRow, []>("SELECT * FROM document_pages ORDER BY document_id, file_name, id").all().map(toPageRecord);
+  const changes = buildMetadataImportChanges(documents, existingDocuments, existingPages);
+  const fingerprint = createHash("sha256").update(JSON.stringify({ changes, documentIds: existingDocuments.map(document => [document.folderName, document.id]), pageIds: existingPages.map(page => [page.documentId, page.fileName, page.id]) })).digest("hex");
+  return { ...changes, fingerprint };
+}
+function assertUniqueMetadataPaths(documents: MetadataDocumentInput[]): void {
+  if (new Set(documents.map((document) => document.folderName)).size !== documents.length) throw new MetadataImportError("invalid_format", "metadata contains duplicate document folders", "metadata/all-documents.json");
+  for (const document of documents) {
+    if (new Set(document.pages.map((page) => page.fileName)).size !== document.pages.length) throw new MetadataImportError("invalid_format", "metadata contains duplicate page file names", `metadata/${document.folderName}/metadata.json`);
+  }
 }
