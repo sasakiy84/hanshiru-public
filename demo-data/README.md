@@ -1,23 +1,23 @@
 # Hanshiru 公開デモデータ
 
-このdirectoryには、Hanshiruのmetadata import、画像表示、annotation保存を確認するための最小デモデータだけを置く。
+このディレクトリには、Hanshiru のメタデータ取り込み、画像表示、注釈の保存を確認するための最小限のデモデータだけを置いています。
 
-## 内容
+## 収録ファイル
 
-- `dataset/images/文書1/001-002.jpeg`: 文書1の1ページ目に使う見開き画像
-- `dataset/images/文書1/003-004.jpeg`: 同じ画像を複製した2ページ目
-- `dataset/images/文書1/005-006.jpeg`: 同じ画像を複製した3ページ目
-- `dataset/metadata/all-documents.json`: import対象documentの一覧
-- `dataset/metadata/文書1/metadata.json`: 見開き画像3件のpage metadata
+- `dataset/images/文書1/001-002.jpeg` ：文書 1 の 1 ページ目に使う見開き画像
+- `dataset/images/文書1/003-004.jpeg` ：同じ画像を複製した 2 ページ目
+- `dataset/images/文書1/005-006.jpeg` ：同じ画像を複製した 3 ページ目
+- `dataset/metadata/all-documents.json` ：取り込み対象の文書一覧
+- `dataset/metadata/文書1/metadata.json` ：見開き画像 3 件のページメタデータ
 
-元のPDF、教科書画像、OCR結果、annotation snapshot、SQLite DBは含まない。3件のJPEGは公開デモとして使用できることを確認した同一画像であり、第三者の教科書データではない。
+元の PDF、教科書画像、OCR 結果、注釈のスナップショット、SQLite データベースは含んでいません。3 件の JPEG は公開デモとして利用できることを確認した同一の画像であり、第三者の教科書データではありません。
 
-## 取り込み
+## 取り込み手順
 
-アプリを初期化してadmin userを作成した後、次のコマンドを実行する。
+アプリを初期化して管理者ユーザーを作成した後、次のコマンドを実行してください。
 
 ```sh
 HANSHIRU_IMAGE_ROOT=demo-data/dataset/images bun run db:seed:demo
 ```
 
-metadata import画面から確認する場合は、metadata sourceに`demo-data/dataset`を指定する。画像は`HANSHIRU_IMAGE_ROOT=demo-data/dataset/images`で起動したアプリの認証付き`/media/documents/...` routeから配信される。
+管理画面のメタデータ取り込みから確認する場合は、メタデータソースに `demo-data/dataset` を指定します。画像は `HANSHIRU_IMAGE_ROOT=demo-data/dataset/images` を指定して起動したアプリの、認証が必要な `/media/documents/...` ルートから配信されます。
